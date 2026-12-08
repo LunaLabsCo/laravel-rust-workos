@@ -40,6 +40,9 @@ impl TestWorkos {
     /// `register` hook, so it replaces our provider's binding whether it is called before or after
     /// `with_workos`. Services built from `Workos` (the verifier, the refresher, `WorkosApiStore`)
     /// resolve it lazily and see the fake.
+    ///
+    /// It also binds `fake` itself, so a test body reaches it with
+    /// [`FakeWorkos::current`] instead of keeping its own copy.
     pub fn install(builder: ApplicationBuilder, fake: &FakeWorkos) -> ApplicationBuilder {
         let fake = fake.clone();
         builder.with_services(move |app| {
@@ -52,6 +55,8 @@ impl TestWorkos {
                 .workos(&config)
                 .expect("the fake fills in every credential");
             app.instance(workos);
+            // For `FakeWorkos::current()` in test bodies.
+            app.instance(fake.clone());
         })
     }
 }

@@ -59,6 +59,13 @@ pub(crate) fn existing_guard(auth: &AuthConfig) -> Option<String> {
     Some(rest.split_once('"')?.0.to_owned())
 }
 
+/// Whether `auth` already has a login page (such as the app's `#[auth::page(login)]`).
+///
+/// Read from `AuthConfig`'s `Debug` output, like [`existing_guard`] (FW-12).
+fn has_login_page(auth: &AuthConfig) -> bool {
+    format!("{auth:?}").contains("login: Some(")
+}
+
 /// The panic for a second session guard: what to write instead.
 fn second_guard_message(existing: String, store: &str, at: &Location<'_>) -> String {
     let user = existing.rsplit("::").next().unwrap_or(&existing).to_owned();
@@ -75,8 +82,14 @@ fn second_guard_message(existing: String, store: &str, at: &Location<'_>) -> Str
     )
 }
 
-/// Marks our login route as the login page, if our routes are registered and
-/// `WORKOS_MARK_LOGIN_PAGE` isn't `false` (gap L7: `__page` is hidden API; FW-3).
+/// Marks our login route as the login page, if our routes are registered,
+/// `WORKOS_MARK_LOGIN_PAGE` isn't `false`, and the app hasn't marked its own login page yet (gap
+/// L7: `__page` is hidden API; FW-3).
+///
+/// An app's `#[laravel::auth::page(login)]` is registered before any `with_auth` callback, so it
+/// always wins: we leave it, and the app's starter login page keeps working. A page the app marks
+/// in a `with_auth` *after* `with_workos` clashes with ours at boot; set
+/// `WORKOS_MARK_LOGIN_PAGE=false` for that.
 ///
 /// [`auth`] and `with_workos` call it. An app that keeps its own session guard and adds only our
 /// provider can call it in `with_auth` to make our login route its login page:
@@ -85,6 +98,12 @@ pub fn mark_login_page(auth: &mut AuthConfig, config: &Config) {
     let enabled = config
         .get::<WorkosConfig>()
         .is_none_or(|c| c.routes.enabled && c.routes.mark_login_page);
+    if enabled && has_login_page(auth) {
+        tracing::debug!(
+            "laravel-rust-workos: the app marks its own login page, so ours isn't marked"
+        );
+        return;
+    }
     if enabled {
         auth.__page(
             __PageKind::Login,
@@ -111,6 +130,20 @@ mod tests {
             );
         }
         let _ = &mut auth;
+    }
+
+    async fn own_login() -> &'static str {
+        "own"
+    }
+
+    #[test]
+    fn has_login_page_reads_the_login_mark_from_debug() {
+        let mut auth = AuthConfig::default();
+        assert!(!has_login_page(&auth));
+        auth.__page(__PageKind::Home, own_login, "here");
+        assert!(!has_login_page(&auth), "another kind of page");
+        auth.__page(__PageKind::Login, own_login, "here");
+        assert!(has_login_page(&auth));
     }
 
     #[test]

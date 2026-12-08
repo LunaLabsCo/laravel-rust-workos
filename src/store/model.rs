@@ -41,7 +41,7 @@ use super::{Profile, Synced, UserStore};
 ///     }
 ///
 ///     // PHP's `updateUsing`: only the avatar follows WorkOS.
-///     async fn update_from_profile(self, profile: &Profile) -> laravel::Result<Self> {
+///     async fn update_from_profile(&mut self, profile: &Profile) -> laravel::Result<()> {
 ///         update!(self { avatar: profile.avatar_url.clone().unwrap_or_default() }).await
 ///     }
 ///
@@ -53,7 +53,7 @@ use super::{Profile, Synced, UserStore};
 ///         User::first_where(User::email.eq(&profile.email)).await
 ///     }
 ///
-///     async fn link(self, profile: &Profile) -> laravel::Result<Self> {
+///     async fn link(&mut self, profile: &Profile) -> laravel::Result<()> {
 ///         update!(self {
 ///             workos_id: profile.workos_id.clone(),
 ///             avatar: profile.avatar_url.clone().unwrap_or_default(),
@@ -81,9 +81,9 @@ pub trait WorkosModel: Model + Authenticatable<Id = <Self as Model>::Key> {
 
     /// Updates the row on a later sign-in (PHP's `updateUsing`, which updates only `avatar`).
     fn update_from_profile(
-        self,
+        &mut self,
         profile: &Profile,
-    ) -> impl Future<Output = laravel::Result<Self>> + Send;
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
 
     /// Finds an existing user to link to a WorkOS user that no row has yet, such as a password
     /// user with the same email. `None` (the default, like PHP) creates a new user instead.
@@ -104,7 +104,7 @@ pub trait WorkosModel: Model + Authenticatable<Id = <Self as Model>::Key> {
     /// [`update_from_profile`](Self::update_from_profile)).
     ///
     /// The default fails: implement it when you implement `find_existing`.
-    fn link(self, profile: &Profile) -> impl Future<Output = laravel::Result<Self>> + Send {
+    fn link(&mut self, profile: &Profile) -> impl Future<Output = laravel::Result<()>> + Send {
         let _ = profile;
         async {
             Err(laravel::Error::msg(format!(
@@ -159,7 +159,7 @@ impl<M: WorkosModel> ModelStore<M> {
 
     /// Links `user` (from `find_existing`) to `profile`, refusing a user that is already linked to
     /// another WorkOS user.
-    async fn link(user: M, profile: &Profile) -> laravel::Result<M> {
+    async fn link(mut user: M, profile: &Profile) -> laravel::Result<M> {
         if let Some(linked) = user.workos_id().filter(|id| *id != profile.workos_id) {
             return Err(laravel::Error::msg(format!(
                 "`WorkosModel::find_existing` returned the `{}` with ID {:?}, which is already \
@@ -169,7 +169,14 @@ impl<M: WorkosModel> ModelStore<M> {
                 profile.workos_id,
             )));
         }
-        user.link(profile).await
+        user.link(profile).await?;
+        Ok(user)
+    }
+
+    /// `user` after [`WorkosModel::update_from_profile`].
+    async fn update(mut user: M, profile: &Profile) -> laravel::Result<M> {
+        user.update_from_profile(profile).await?;
+        Ok(user)
     }
 }
 
@@ -190,7 +197,7 @@ impl<M: WorkosModel> UserStore for ModelStore<M> {
 
     async fn sync(&self, profile: &Profile) -> laravel::Result<Synced<M>> {
         if let Some(user) = self.find_by_workos_id(&profile.workos_id).await? {
-            return Ok(Synced::Existing(user.update_from_profile(profile).await?));
+            return Ok(Synced::Existing(Self::update(user, profile).await?));
         }
         if let Some(user) = M::find_existing(profile).await? {
             return Ok(Synced::Existing(Self::link(user, profile).await?));
@@ -205,7 +212,7 @@ impl<M: WorkosModel> UserStore for ModelStore<M> {
                     .first()
                     .await?;
                 match winner {
-                    Some(user) => Ok(Synced::Existing(user.update_from_profile(profile).await?)),
+                    Some(user) => Ok(Synced::Existing(Self::update(user, profile).await?)),
                     // Another unique column (such as `email`) clashed: never match by email here.
                     None => Err(error),
                 }

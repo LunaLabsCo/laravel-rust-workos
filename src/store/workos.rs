@@ -24,9 +24,12 @@ const SEEN_TTL: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 ///   the cache makes every user "new" once more. With the in-memory cache (the framework default)
 ///   a restart counts as a flush and each process tracks users on its own, so apps that act on
 ///   `UserRegistered` should use a shared, persistent cache store (redis or database).
+///
+/// The store resolves [`Workos`] only when it calls the API, so guests, cache hits and an app
+/// without WorkOS credentials (such as its test suite) never need the client.
 #[derive(Clone, Debug)]
 pub struct WorkosApiStore {
-    workos: Workos,
+    workos: Option<Workos>,
     ttl: std::time::Duration,
 }
 
@@ -50,7 +53,16 @@ impl Cached {
 impl WorkosApiStore {
     /// A store over the given service.
     pub fn new(workos: Workos, ttl: std::time::Duration) -> Self {
-        Self { workos, ttl }
+        Self {
+            workos: Some(workos),
+            ttl,
+        }
+    }
+
+    /// A store that resolves [`Workos`] from the container when it first calls the API (what the
+    /// provider registers).
+    pub fn lazy(ttl: std::time::Duration) -> Self {
+        Self { workos: None, ttl }
     }
 
     /// The cache key for a WorkOS user ID.
@@ -63,9 +75,10 @@ impl WorkosApiStore {
         format!("workos:user:{workos_id}:seen")
     }
 
-    /// The service.
-    pub fn workos(&self) -> &Workos {
-        &self.workos
+    /// The service this store was built with, or `None` when it resolves the container's
+    /// [`Workos`] at each API call ([`lazy`](Self::lazy)).
+    pub fn workos(&self) -> Option<&Workos> {
+        self.workos.as_ref()
     }
 
     /// How long a user stays cached.
@@ -74,13 +87,15 @@ impl WorkosApiStore {
     }
 
     async fn fetch(&self, workos_id: &str) -> laravel::Result<Cached> {
-        match self
-            .workos
-            .client()
-            .user_management()
-            .get_user(workos_id)
-            .await
-        {
+        let resolved;
+        let workos = match &self.workos {
+            Some(workos) => workos,
+            None => {
+                resolved = laravel::resolve::<Workos>().await?;
+                &*resolved
+            }
+        };
+        match workos.client().user_management().get_user(workos_id).await {
             Ok(user) => Ok(Cached::Found(WorkosUser::from(&Profile::from(user)))),
             Err(workos::Error::Api(api)) if api.status == 404 => Ok(Cached::Missing),
             Err(error) => Err(crate::Error::from(error).into_laravel()),
@@ -92,9 +107,8 @@ impl UserStore for WorkosApiStore {
     type User = WorkosUser;
 
     async fn build(container: &Container) -> laravel::Result<Self> {
-        let workos = container.resolve::<Workos>().await?;
         let ttl = container.config().section::<WorkosConfig>().user_cache_ttl;
-        Ok(Self::new(Workos::clone(&workos), ttl))
+        Ok(Self::lazy(ttl))
     }
 
     async fn find(&self, id: &String) -> laravel::Result<Option<WorkosUser>> {

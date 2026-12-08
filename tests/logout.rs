@@ -1,8 +1,6 @@
 //! U6: logout ends the local session and sends the browser to WorkOS's logout URL (Q17).
 #![cfg(all(feature = "testing", feature = "session-laravel"))]
 
-use std::cell::RefCell;
-
 use laravel::Application;
 use laravel::auth::Authenticate;
 use laravel::config::Env;
@@ -19,18 +17,8 @@ use laravel_workos::testing::{
 const CLIENT: &str = "client_test";
 const LOGOUT_URL: &str = "https://api.workos.com/user_management/sessions/logout";
 
-thread_local! {
-    static FAKE: RefCell<Option<FakeWorkos>> = const { RefCell::new(None) };
-}
-
-fn fake() -> FakeWorkos {
-    FAKE.with(|fake| fake.borrow().clone())
-        .expect("the app factory installs a FakeWorkos")
-}
-
 fn builder(vars: &[(&str, &str)]) -> ApplicationBuilder {
     let fake = FakeWorkos::new(CLIENT).user(profile("user_01", "taylor@example.com"));
-    FAKE.with(|slot| *slot.borrow_mut() = Some(fake.clone()));
     let mut env = Env::default();
     let mut all = vec![
         (
@@ -123,7 +111,7 @@ async fn logout_returns_to_the_absolute_logout_redirect(app: Application) {
 #[laravel::test(app = create)]
 async fn an_expired_token_still_ends_the_workos_session(app: Application) {
     // PHP skips the WorkOS logout when the access token has expired; the SDK still accepts it.
-    let tokens = fake().issue(
+    let tokens = FakeWorkos::current().await.issue(
         TokenBuilder::new("user_01")
             .session("session_expired")
             .expired(),
@@ -145,7 +133,9 @@ async fn without_a_workos_session_logout_only_logs_out_locally(app: Application)
     // middleware logs out and redirects to `/` before the route runs. (Tokens that do refresh
     // become a WorkOS session again, which the route then ends at WorkOS.)
     let forged = TokenSet::new("not.a.jwt", "refresh_x");
-    fake().next_refresh(Outcome::InvalidGrant);
+    FakeWorkos::current()
+        .await
+        .next_refresh(Outcome::InvalidGrant);
     logout(&app)
         .with_session(session_with_tokens(&forged))
         .await

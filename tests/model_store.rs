@@ -1,0 +1,494 @@
+//! W5 `ModelStore<User>` in an app that already has password login: the app keeps its own session
+//! guard (`auth.session::<model::Users<User>>()`, as the official starter kit registers it) and
+//! adds only our provider. Sqlite in memory by default; the postgres and mysql rows set
+//! `WORKOS_TEST_DATABASE_URL` or `DB_URL`.
+
+#![cfg(all(
+    feature = "store-model",
+    feature = "testing",
+    feature = "session-laravel"
+))]
+
+use std::panic::AssertUnwindSafe;
+
+use laravel::Application;
+use laravel::auth::{Auth, Authenticatable, Authenticate, RememberToken};
+use laravel::foundation::ApplicationBuilder;
+use laravel::hash::{Password, PasswordHash};
+use laravel::http::Request;
+use laravel::model::{self, create, model, update};
+use laravel::testing::{MakesHttpRequests, TestRequest, TestResponse};
+use laravel::time::Timestamp;
+use laravel_workos::abilities::has_permission;
+use laravel_workos::events::{SessionRefreshed, UserRegistered};
+use laravel_workos::session::{SESSION_KEY, TokenSet};
+use laravel_workos::store::{MemoryStore, ModelStore, Profile, WorkosModel};
+use laravel_workos::testing::{
+    FakeWorkos, TestWorkos, TokenBuilder, profile, session_with_tokens, sign_in,
+};
+use laravel_workos::{Member, WithWorkos, WorkosServiceProvider};
+use serde_json::Value;
+
+/// The starter kit's `User`, plus the two WorkOS columns.
+#[model]
+#[derive(Authenticatable)]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub email_verified_at: Option<Timestamp>,
+    #[serde(skip)]
+    pub password: PasswordHash,
+    #[serde(skip)]
+    pub remember_token: Option<RememberToken>,
+    pub workos_id: Option<String>,
+    pub avatar: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// The README's example.
+impl WorkosModel for User {
+    fn workos_id(&self) -> Option<&str> {
+        self.workos_id.as_deref()
+    }
+
+    async fn create_from_profile(profile: &Profile) -> laravel::Result<Self> {
+        create!(User {
+            name: profile.name().unwrap_or_default(),
+            email: profile.email.clone(),
+            email_verified_at: laravel::now(),
+            workos_id: profile.workos_id.clone(),
+            avatar: profile.avatar_url.clone().unwrap_or_default(),
+            password: laravel::str::random(64),
+        })
+        .await
+    }
+
+    async fn update_from_profile(&mut self, profile: &Profile) -> laravel::Result<()> {
+        update!(self {
+            avatar: profile.avatar_url.clone().unwrap_or_default(),
+        })
+        .await
+    }
+
+    async fn find_existing(profile: &Profile) -> laravel::Result<Option<Self>> {
+        if !profile.email_verified {
+            return Ok(None);
+        }
+        User::first_where(User::email.eq(&profile.email)).await
+    }
+
+    async fn link(&mut self, profile: &Profile) -> laravel::Result<()> {
+        update!(self {
+            workos_id: profile.workos_id.clone(),
+            avatar: profile.avatar_url.clone().unwrap_or_default(),
+        })
+        .await
+    }
+}
+
+laravel::db::migrations!(fn users_table = "tests/fixtures/migrations/model_users");
+
+const CLIENT: &str = "client_test";
+
+fn database_url() -> String {
+    ["WORKOS_TEST_DATABASE_URL", "DB_URL"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|url| !url.is_empty()))
+        .unwrap_or_else(|| "sqlite::memory:".to_owned())
+}
+
+/// The app with WorkOS credentials.
+fn starter_app() -> ApplicationBuilder {
+    starter_app_without_credentials()
+        .with_env("WORKOS_CLIENT_ID", CLIENT)
+        .with_env("WORKOS_API_KEY", "sk_test_123")
+        .with_env("WORKOS_REDIRECT_URL", "http://localhost/workos/callback")
+}
+
+/// The app before WorkOS: its own guard, a password login and a dashboard.
+fn starter_app_without_credentials() -> ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env(
+            "APP_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        )
+        .with_env("DATABASE_URL", database_url())
+        .with_migrations(users_table())
+        .refresh_database()
+        .with_auth(|auth, _| {
+            auth.session::<model::Users<User>>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|r| {
+                r.post("/login", password_login);
+                r.get("/dashboard", dashboard).middleware(Authenticate);
+                r.get("/member", member).middleware(Authenticate);
+                r.get("/projects", projects).middleware(Authenticate);
+                r.post("/logout", logout);
+            });
+        })
+}
+
+/// The documented setup for an existing app: only our provider.
+fn create() -> Application {
+    let mut taylor = profile("user_taylor", "taylor@example.com");
+    taylor.avatar_url = Some("https://example.com/taylor.jpg".to_owned());
+    // Someone who added Taylor's email to their WorkOS account without verifying it.
+    let mut mallory = profile("user_mallory", "taylor@example.com");
+    mallory.email_verified = false;
+    let fake = FakeWorkos::new(CLIENT)
+        .user(profile("user_new", "new@example.com"))
+        .user(taylor)
+        .user(mallory);
+    let builder = starter_app().with_providers(|providers| {
+        providers.add(WorkosServiceProvider::<ModelStore<User>>::new());
+    });
+    TestWorkos::install(builder, &fake).create()
+}
+
+/// The app's own password login (the credentials come in headers, to keep the fixture short).
+async fn password_login(auth: Auth<User>, request: Request) -> laravel::Result<&'static str> {
+    let email = request.header("x-email").unwrap_or_default().to_owned();
+    let password = Password::from(request.header("x-password").unwrap_or_default());
+    auth.attempt(&email, &password).await?;
+    Ok("logged in")
+}
+
+/// `POST /login` with these credentials.
+fn password_login_as(app: &Application, email: &str, password: &str) -> TestRequest {
+    app.post("/login")
+        .header("sec-fetch-site", "same-origin")
+        .header("x-email", email)
+        .header("x-password", password)
+}
+
+async fn dashboard(auth: Auth<User>) -> laravel::Result<String> {
+    let user = auth.user().await?.expect("Authenticate let a user through");
+    Ok(format!("dashboard for {} ({})", user.email, user.id))
+}
+
+async fn member(member: Member<User>) -> String {
+    format!(
+        "member {} {} org={:?}",
+        member.email,
+        member.claims().sub,
+        member.organization()
+    )
+}
+
+/// A policy against `Member<User>`.
+async fn projects(request: Request) -> laravel::Result<&'static str> {
+    request
+        .authorize::<Member<User>, _, _>(has_permission::<User>, "projects:read")
+        .await?;
+    Ok("projects")
+}
+
+async fn logout(auth: Auth<User>) -> laravel::Result<&'static str> {
+    auth.logout().await?;
+    Ok("bye")
+}
+
+async fn password_user(email: &str) -> User {
+    create!(User {
+        name: "Taylor",
+        email: email.to_owned(),
+        email_verified_at: laravel::now(),
+        password: "secret",
+    })
+    .await
+    .expect("a password user")
+}
+
+async fn reload(user: &User) -> User {
+    User::find(user.id)
+        .await
+        .expect("query")
+        .expect("the user exists")
+}
+
+/// A request from the browser of `session` whose session holds `tokens`.
+fn with_tokens(request: TestRequest, session: &TestResponse, tokens: &TokenSet) -> TestRequest {
+    request
+        .with_cookies_from(session)
+        .with_session(session_with_tokens(tokens))
+}
+
+#[laravel::test(app = create)]
+async fn a_new_workos_user_is_created_and_signed_in_as_the_apps_user(app: Application) {
+    let events = laravel::event::fake();
+
+    let signed_in = sign_in(&app, "user_new").await;
+    signed_in.assert_redirect();
+
+    let user = User::first_where(User::workos_id.eq("user_new"))
+        .await
+        .unwrap()
+        .expect("the callback created the user");
+    assert_eq!(user.email, "new@example.com");
+    assert_eq!(
+        user.avatar.as_deref(),
+        Some(""),
+        "PHP stores '' without one"
+    );
+    assert!(user.email_verified_at.is_some(), "PHP sets it at creation");
+    signed_in.assert_authenticated_as(&user);
+
+    app.get("/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_see(&format!("dashboard for new@example.com ({})", user.id));
+
+    let registered = events.dispatched::<UserRegistered>();
+    assert_eq!(registered.len(), 1);
+    assert_eq!(registered[0].user_id, serde_json::json!(user.id));
+
+    // A second sign-in finds the user by WorkOS ID: no second row, no second registration.
+    sign_in(&app, "user_new")
+        .await
+        .assert_authenticated_as(&user);
+    assert_eq!(User::query().count().await.unwrap(), 1);
+    assert_eq!(events.dispatched::<UserRegistered>().len(), 1);
+}
+
+#[laravel::test(app = create)]
+async fn a_password_user_is_linked_by_verified_email(app: Application) {
+    let events = laravel::event::fake();
+    let taylor = password_user("taylor@example.com").await;
+
+    let signed_in = sign_in(&app, "user_taylor").await;
+
+    signed_in.assert_authenticated_as(&taylor);
+    let linked = reload(&taylor).await;
+    assert_eq!(linked.workos_id.as_deref(), Some("user_taylor"));
+    assert_eq!(
+        linked.avatar.as_deref(),
+        Some("https://example.com/taylor.jpg")
+    );
+    assert_eq!(User::query().count().await.unwrap(), 1);
+    assert!(
+        events.dispatched::<UserRegistered>().is_empty(),
+        "linking isn't registering"
+    );
+
+    // The password still works after linking.
+    password_login_as(&app, "taylor@example.com", "secret")
+        .await
+        .assert_ok()
+        .assert_authenticated_as(&taylor);
+}
+
+#[laravel::test(app = create)]
+async fn an_unverified_email_is_never_linked(app: Application) {
+    let taylor = password_user("taylor@example.com").await;
+
+    // `find_existing` refuses the unverified email, and creating a second user with the same
+    // email breaks the unique index: the sign-in fails instead of taking the account over.
+    let signed_in = sign_in(&app, "user_mallory").await;
+
+    signed_in.assert_server_error();
+    signed_in.assert_guest();
+    assert_eq!(reload(&taylor).await.workos_id, None);
+    assert_eq!(User::query().count().await.unwrap(), 1);
+}
+
+#[laravel::test(app = create)]
+async fn a_user_linked_to_another_workos_user_is_not_relinked(app: Application) {
+    let mut taylor = password_user("taylor@example.com").await;
+    update!(taylor {
+        workos_id: "user_someone_else",
+    })
+    .await
+    .unwrap();
+
+    let signed_in = sign_in(&app, "user_taylor").await;
+
+    signed_in.assert_server_error();
+    signed_in.assert_guest();
+    assert_eq!(
+        reload(&taylor).await.workos_id.as_deref(),
+        Some("user_someone_else")
+    );
+}
+
+#[laravel::test(app = create)]
+async fn password_login_works_alongside_workos(app: Application) {
+    let taylor = password_user("taylor@example.com").await;
+
+    let logged_in = password_login_as(&app, "taylor@example.com", "secret").await;
+    logged_in.assert_ok().assert_authenticated_as(&taylor);
+
+    // The session middleware lets a session without WorkOS tokens through.
+    app.get("/dashboard")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_ok()
+        .assert_see("dashboard for taylor@example.com");
+
+    // A password user isn't a WorkOS member: no `Member<User>`, and a policy on it denies.
+    app.get("/member")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_unauthorized();
+    app.get("/projects")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_forbidden();
+
+    // A wrong password still fails.
+    password_login_as(&app, "taylor@example.com", "nope")
+        .await
+        .assert_guest();
+}
+
+#[laravel::test(app = create)]
+async fn the_member_reaches_handlers_and_policies(app: Application) {
+    let signed_in = sign_in(&app, "user_new").await;
+    let tokens = FakeWorkos::current().await.issue(
+        TokenBuilder::new("user_new")
+            .org("org_01")
+            .permissions(["projects:read"]),
+    );
+
+    with_tokens(app.get("/member"), &signed_in, &tokens)
+        .await
+        .assert_ok()
+        .assert_see("member new@example.com user_new org=Some(\"org_01\")");
+    with_tokens(app.get("/projects"), &signed_in, &tokens)
+        .await
+        .assert_ok()
+        .assert_see("projects");
+
+    let without = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_new").org("org_01"));
+    with_tokens(app.get("/projects"), &signed_in, &without)
+        .await
+        .assert_forbidden();
+}
+
+#[laravel::test(app = create)]
+async fn an_expired_token_is_refreshed_for_the_apps_user(app: Application) {
+    let events = laravel::event::fake();
+    let signed_in = sign_in(&app, "user_new").await;
+    let expired = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_new").org("org_01").expired());
+
+    let response = with_tokens(app.get("/member"), &signed_in, &expired).await;
+
+    response
+        .assert_ok()
+        .assert_see("member new@example.com user_new");
+    let old = expired.refresh_token.expose().to_owned();
+    response.assert_session_where::<Value>(SESSION_KEY, |stored| {
+        stored["refresh_token"]
+            .as_str()
+            .is_some_and(|new| new != old)
+    });
+    assert_eq!(events.dispatched::<SessionRefreshed>().len(), 1);
+}
+
+#[laravel::test(app = create)]
+async fn workos_logout_logs_out_of_the_apps_guard(app: Application) {
+    let signed_in = sign_in(&app, "user_new").await;
+
+    let logout = app
+        .post("/workos/logout")
+        .header("sec-fetch-site", "same-origin")
+        .with_cookies_from(&signed_in)
+        .await;
+
+    logout.assert_guest();
+    // This app marks no login page, so `Authenticate` answers 401 instead of redirecting.
+    app.get("/dashboard")
+        .with_cookies_from(&logout)
+        .await
+        .assert_unauthorized();
+}
+
+/// The panic message of `f`.
+fn panic_message(f: impl FnOnce()) -> String {
+    let error = std::panic::catch_unwind(AssertUnwindSafe(f)).expect_err("a panic");
+    error
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| error.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default()
+}
+
+#[test]
+fn with_workos_in_an_app_with_a_guard_panics_with_the_fix() {
+    let message = panic_message(|| {
+        drop(starter_app().with_workos::<ModelStore<User>>().create());
+    });
+
+    assert!(
+        message.contains("the app already has a session guard"),
+        "{message}"
+    );
+    assert!(
+        message.contains("WorkosServiceProvider::<laravel_workos::store::ModelStore<User>>"),
+        "{message}"
+    );
+    assert!(
+        message.contains("tests/model_store.rs"),
+        "points at the app's call: {message}"
+    );
+}
+
+#[laravel::test]
+async fn the_provider_fails_at_boot_without_a_guard_for_the_stores_user() {
+    // The ludus mistake: the app's guard logs in `User`, the store's user is `WorkosUser`.
+    let app = starter_app()
+        .with_providers(|providers| {
+            providers.add(WorkosServiceProvider::<MemoryStore>::new());
+        })
+        .create();
+
+    let error = app.boot().await.expect_err("boot fails").to_string();
+
+    assert!(
+        error.contains("no session guard logs in `laravel_workos::store::WorkosUser`"),
+        "{error}"
+    );
+    assert!(error.contains("ModelStore<User>"), "{error}");
+}
+
+#[test]
+fn with_workos_still_works_in_a_new_app() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", database_url())
+        .with_migrations(users_table())
+        .with_workos::<ModelStore<User>>()
+        .create();
+    drop(app);
+}
+
+/// The app's existing test suite, with our provider added but no `WORKOS_*` set.
+fn create_without_credentials() -> Application {
+    starter_app_without_credentials()
+        .with_providers(|providers| {
+            providers.add(WorkosServiceProvider::<ModelStore<User>>::new());
+        })
+        .create()
+}
+
+#[laravel::test(app = create_without_credentials)]
+async fn the_apps_own_tests_run_without_workos_credentials(app: Application) {
+    let taylor = password_user("taylor@example.com").await;
+
+    app.get("/dashboard").await.assert_unauthorized();
+    let logged_in = password_login_as(&app, "taylor@example.com", "secret").await;
+    logged_in.assert_ok().assert_authenticated_as(&taylor);
+    app.get("/dashboard")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_ok();
+    app.get("/dashboard").acting_as(&taylor).await.assert_ok();
+}
