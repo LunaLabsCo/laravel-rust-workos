@@ -56,3 +56,8 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
 - Refresh trigger (PHP parity, standing rule): like PHP's `ensureAccessTokenIsValid`, U7 tries a refresh on ANY
   verify failure (expired or `invalid_jwt`), and logs out only when the refresh fails. Hard rejections that a
   refresh can't fix (impersonator mismatch, agent/widget token) still log out directly.
+- Store migrations (U5): add `fn migrations() -> Option<Migrations> { None }` to `UserStore`; `DbStore` overrides it
+  and the provider registers it only for the app's chosen store. Feature unification must not migrate apps that
+  don't use `DbStore`.
+- `DbStore::sync` follows PHP: new users get name/email/workos_id/avatar/email_verified_at; later logins update
+  only `avatar`. Switch `db.rs`'s `full_name` to U4's `Profile::name`.
