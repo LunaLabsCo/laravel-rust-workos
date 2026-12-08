@@ -10,9 +10,11 @@
 //!
 //! These are plain generic functions, not a `#[policy]`: the framework rejects generic policies.
 //!
-//! Put routes that authorize against `Member<U>` behind `Authenticate`. For a guest there is no
-//! member to check, and `request.authorize::<Member<U>, _, _>(..)` is a server error (no guard
-//! serves `Member<U>`), not a 403.
+//! For a guest there is no member to check, and the framework fails
+//! `request.authorize::<Member<U>, _, _>(..)` before any ability runs, because no guard serves
+//! `Member<U>`. On `web` routes the session middleware turns that `500` into the `403` a guest gets
+//! from any denied ability; elsewhere (the `api` group, routes outside any group) it stays a `500`,
+//! so put routes that authorize against `Member<U>` behind `Authenticate` there.
 
 use crate::member::Member;
 

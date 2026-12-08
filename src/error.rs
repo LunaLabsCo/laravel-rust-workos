@@ -287,13 +287,18 @@ impl Reason {
         }
     }
 
-    /// Whether the session should be refreshed (only an expired, otherwise valid access token).
+    /// Whether the access token verified but has expired, so the session should be refreshed.
+    ///
+    /// The session middleware also tries one refresh after [`Reason::InvalidJwt`], like PHP's
+    /// `ensureAccessTokenIsValid`, unless the rejection is one a refresh can't fix
+    /// ([`Verifier::is_final_rejection`](crate::verify::Verifier::is_final_rejection)).
     pub fn needs_refresh(&self) -> bool {
         matches!(self, Self::SessionExpired)
     }
 
-    /// Whether the user is logged out. Q15 follows the PHP package: every failure except an
-    /// expired token (which is refreshed first) logs the user out, including `refresh_failed`.
+    /// Whether the session is over once this is the final word. Q15 follows the PHP package: every
+    /// failure except an expired token logs the user out, including `refresh_failed`; for
+    /// `invalid_jwt` that is after the middleware's one refresh attempt has failed too.
     pub fn logs_out(&self) -> bool {
         !self.needs_refresh()
     }

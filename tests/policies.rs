@@ -364,9 +364,14 @@ async fn required_member_extractor_rejects_guests(app: Application) {
     app.get("/api/me").await.assert_status(401);
 }
 
-/// Pinned current behaviour (see `abilities.rs`): authorizing a guest against `Member<U>` is a
-/// server error, not a 403, because no guard serves `Member<U>`. Flip this if that gets fixed.
+/// This app doesn't install our provider, so its `web` routes don't run `WorkosSession`: without
+/// it, authorizing a guest against `Member<U>` is the framework's 500 (no guard serves
+/// `Member<U>`). With the provider, the middleware turns it into a 403 on `web` routes:
+/// `session_middleware.rs`, `a_guest_authorizing_against_member_gets_403_not_500`. Routes outside
+/// the `web` group keep the 500 (see `abilities.rs`).
 #[laravel::test(app = create)]
-async fn authorizing_a_guest_against_member_is_a_server_error(app: Application) {
+async fn without_the_session_middleware_a_guest_authorizing_against_member_is_a_server_error(
+    app: Application,
+) {
     app.get("/ability/permission").await.assert_status(500);
 }

@@ -257,3 +257,71 @@ async fn debug_does_not_print_the_ephemeral_key() {
     assert!(debug.starts_with("Verifier"), "{debug}");
     assert!(!debug.contains("ephemeral"), "{debug}");
 }
+
+/// U7: which rejections the session middleware logs out on directly, and which get one refresh
+/// first (PHP's `ensureAccessTokenIsValid` refreshes whenever the token doesn't decode).
+#[test]
+fn final_rejections_are_the_ones_a_refresh_cannot_fix() {
+    let final_cases = [
+        (
+            "agent token (sub_type)",
+            tokens(mint("user_01").claim("sub_type", "agent").build()),
+        ),
+        (
+            "widget token (sub_profile)",
+            tokens(mint("user_01").claim("sub_profile", "widget").build()),
+        ),
+        (
+            "no sid",
+            tokens(mint("user_01").claim("sid", Value::Null).build()),
+        ),
+        (
+            "no auth_time",
+            tokens(mint("user_01").claim("auth_time", Value::Null).build()),
+        ),
+        (
+            "stored impersonator, plain token",
+            tokens(mint("user_01").build())
+                .with_impersonator(Some(impersonator("admin@workos.com", None))),
+        ),
+        (
+            "stored impersonator, different reason",
+            tokens(
+                mint("user_01")
+                    .impersonator("admin@workos.com", Some("support"))
+                    .build(),
+            )
+            .with_impersonator(Some(impersonator("admin@workos.com", Some("other")))),
+        ),
+    ];
+    for (case, set) in final_cases {
+        assert!(Verifier::is_final_rejection(&set), "{case} should be final");
+    }
+
+    let refreshable = [
+        ("unknown kid", tokens(mint("user_01").kid("other").build())),
+        ("expired", tokens(mint("user_01").expired().build())),
+        ("garbage", tokens("not.a.jwt".to_owned())),
+        ("empty", tokens(String::new())),
+        (
+            "matching impersonator",
+            tokens(
+                mint("user_01")
+                    .impersonator("admin@workos.com", Some("support"))
+                    .build(),
+            )
+            .with_impersonator(Some(impersonator("admin@workos.com", Some("support")))),
+        ),
+        (
+            "impersonated token, none stored",
+            tokens(
+                mint("user_01")
+                    .impersonator("admin@workos.com", None)
+                    .build(),
+            ),
+        ),
+    ];
+    for (case, set) in refreshable {
+        assert!(!Verifier::is_final_rejection(&set), "{case} should refresh");
+    }
+}

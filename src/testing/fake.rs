@@ -55,7 +55,7 @@ pub struct RecordedRequest {
 /// | --- | --- |
 /// | `GET /sso/jwks/{client_id}` | [`keys::jwks`](super::keys::jwks); only for the fake's client ID |
 /// | `POST /user_management/authenticate`, `authorization_code` | the user whose ID equals the code, else the first [`user`](Self::user); fresh tokens. `400 invalid_grant` without users |
-/// | `POST /user_management/authenticate`, `refresh_token` | the next queued [`Outcome`] (default `Ok`): rotated tokens with the same claims. A refresh token works once; reusing it is `401 invalid_grant` |
+/// | `POST /user_management/authenticate`, `refresh_token` | the next queued [`Outcome`] (default `Ok`): rotated tokens with the same claims (and the token's impersonator in the response), after [`refresh_latency`](Self::refresh_latency) if set. A refresh token works once; reusing it is `401 invalid_grant` |
 /// | `GET /user_management/users/{id}` | the user, or `404` |
 /// | `DELETE /user_management/users/{id}` | removes the user; `204`, or `404` |
 /// | `GET /events` | an empty list |
@@ -71,6 +71,8 @@ struct State {
     client_id: String,
     users: Vec<Profile>,
     refreshes: VecDeque<Outcome>,
+    /// How long refresh-token grants take to answer.
+    refresh_latency: Option<std::time::Duration>,
     requests: Vec<RecordedRequest>,
     /// Refresh tokens the fake issued and not yet used, with the claims to mint on rotation.
     sessions: HashMap<String, TokenBuilder>,
@@ -107,6 +109,14 @@ impl FakeWorkos {
     /// Queues the outcome of the next refresh-token grant.
     pub fn next_refresh(&self, outcome: Outcome) {
         self.state().refreshes.push_back(outcome);
+    }
+
+    /// Makes every refresh-token grant wait `latency` before answering, so concurrent refreshes
+    /// overlap (single-flight tests). Needs a Tokio runtime with the time driver.
+    #[must_use]
+    pub fn refresh_latency(self, latency: std::time::Duration) -> Self {
+        self.state().refresh_latency = Some(latency);
+        self
     }
 
     /// Mints a token set for `token` that the fake knows: a refresh grant with its refresh token
@@ -190,13 +200,25 @@ impl HttpTransport for FakeWorkos {
                     .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(body).into_owned()))
             });
 
-        let mut state = self.state();
-        state.requests.push(RecordedRequest {
-            method: req.method.clone(),
-            path: path.clone(),
-            body: body.clone(),
-        });
-        let (status, body) = state.route(&req.method, &path, body.as_ref());
+        let latency = {
+            let mut state = self.state();
+            state.requests.push(RecordedRequest {
+                method: req.method.clone(),
+                path: path.clone(),
+                body: body.clone(),
+            });
+            let refresh_grant = path == "/user_management/authenticate"
+                && body
+                    .as_ref()
+                    .and_then(|body| body.get("grant_type"))
+                    .and_then(Value::as_str)
+                    == Some("refresh_token");
+            state.refresh_latency.filter(|_| refresh_grant)
+        };
+        if let Some(latency) = latency {
+            tokio::time::sleep(latency).await;
+        }
+        let (status, body) = self.state().route(&req.method, &path, body.as_ref());
         Ok(response(status, body))
     }
 }
@@ -298,6 +320,7 @@ impl State {
     fn grant(&mut self, token: TokenBuilder) -> (StatusCode, Value) {
         let user = self.user_for(&token.claims().sub);
         let org = token.claims().org_id.clone();
+        let impersonator = token.claims().impersonator.clone();
         let tokens = self.issue(token.expires_in(std::time::Duration::from_secs(300)));
         let mut body = json!({
             "user": user,
@@ -307,6 +330,12 @@ impl State {
         });
         if let Some(org) = org {
             body["organization_id"] = org.into();
+        }
+        if let Some(impersonator) = impersonator {
+            body["impersonator"] = json!({
+                "email": impersonator.email,
+                "reason": impersonator.reason,
+            });
         }
         (StatusCode::OK, body)
     }

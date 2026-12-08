@@ -29,7 +29,8 @@ pub struct SignedOut {
     pub session_id: String,
 }
 
-/// The session middleware refreshed an expired access token.
+/// The session middleware refreshed the session's tokens (an expired access token, or one that
+/// didn't verify). Dispatched once per WorkOS call, not by the concurrent requests that reuse it.
 #[derive(Clone, Debug, Event)]
 #[non_exhaustive]
 pub struct SessionRefreshed {
@@ -41,11 +42,13 @@ pub struct SessionRefreshed {
     pub organization_id: Option<String>,
 }
 
-/// A verification or refresh failure logged the user out (Q15, PHP behaviour).
+/// The session middleware logged the user out: the token was rejected for good, or its refresh
+/// failed (Q15, PHP behaviour).
 #[derive(Clone, Debug, Event)]
 #[non_exhaustive]
 pub struct SessionInvalidated {
-    /// The WorkOS user ID, when the token was readable.
+    /// The WorkOS user ID, when the token verified (an expired token whose refresh failed); `None`
+    /// when it didn't, since its claims can't be trusted.
     pub workos_id: Option<String>,
     /// Why the session was dropped.
     pub reason: crate::Reason,

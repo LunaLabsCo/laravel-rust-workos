@@ -9,11 +9,12 @@
 //! Proven by the U0 spike (point 6): minted tokens verify, impersonated tokens pass, and 100
 //! verifications fetch the JWKS once (the client's own cache).
 //!
-//! **Caveat:** the SDK reports a JWKS outage and a bad signature alike as `invalid_jwt`, so under
-//! Q15 (log out on any failure) a WorkOS/JWKS outage logs signed-in users out.
+//! **Caveat:** the SDK reports a JWKS outage and a bad signature alike as `invalid_jwt`. The session
+//! middleware answers both with one refresh, which also fails while WorkOS is down, so under Q15
+//! (log out on any failure) a WorkOS/JWKS outage logs signed-in users out.
 
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use laravel::crypt::{Cipher, Encrypter};
 use workos::helpers::session::{SessionData, SessionManager, seal_session};
 
@@ -62,12 +63,13 @@ impl Verifier {
     }
 
     /// Verifies `tokens`. `Ok` with `needs_refresh = true` for an expired token; `Err` with
-    /// [`crate::Error::Session`] and a [`Reason`] for anything that must log the user out.
+    /// [`crate::Error::Session`] and a [`Reason`] when the token isn't valid.
     ///
-    /// Every `Err` is an [`crate::Error::Session`] whose [`Reason::logs_out`] is `true` (Q15):
-    /// a bad signature, an unknown `kid`, an agent or widget token, a missing `sid` or
+    /// A bad signature, an unknown `kid`, an agent or widget token, a missing `sid` or
     /// `auth_time`, a stored impersonator that doesn't match the token's, and a JWKS that can't be
-    /// fetched all report [`Reason::InvalidJwt`].
+    /// fetched all report [`Reason::InvalidJwt`]. The session middleware tries one refresh for
+    /// them, like PHP, unless [`is_final_rejection`](Self::is_final_rejection) says a refresh
+    /// can't help; if the refresh fails too, the user is logged out (Q15).
     pub async fn verify(&self, tokens: &TokenSet) -> Result<Verified> {
         let data = SessionData {
             access_token: tokens.access_token.clone(),
@@ -93,6 +95,43 @@ impl Verifier {
         })
     }
 
+    /// Whether a token that failed [`verify`](Self::verify) is one a refresh can't fix, so the
+    /// session middleware logs out without trying one.
+    ///
+    /// The SDK reports every rejection as `invalid_jwt`. Like PHP's `ensureAccessTokenIsValid`, the
+    /// middleware answers a bad signature, an unknown `kid` or a JWKS outage with one refresh. These
+    /// rejections come from the payload instead, so a refresh can't help (the SDK's own checks,
+    /// `wos/src/helpers/session.rs`):
+    ///
+    /// - an agent or widget token (`sub_type` set, or a `sub_profile` other than `user`), or a
+    ///   token without `sid` or `auth_time`: not a user session's token;
+    /// - a stored impersonator that the token's doesn't match.
+    ///
+    /// A payload that doesn't decode isn't final: PHP refreshes on any failure to decode.
+    pub fn is_final_rejection(tokens: &TokenSet) -> bool {
+        let Some(payload) = payload(tokens.access_token.expose()) else {
+            return false;
+        };
+        let present = |key: &str| payload.get(key).filter(|value| !value.is_null());
+        let not_a_user_session = present("sub_type").is_some()
+            || present("sub_profile").is_some_and(|profile| profile.as_str() != Some("user"))
+            || present("sid")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+            || present("auth_time").is_none();
+        let impersonator_mismatch = tokens.impersonator.as_ref().is_some_and(|stored| {
+            present("impersonator")
+                .and_then(|signed| {
+                    serde_json::from_value::<workos::AuthenticateResponseImpersonator>(
+                        signed.clone(),
+                    )
+                    .ok()
+                })
+                .is_none_or(|signed| signed.email != stored.email || signed.reason != stored.reason)
+        });
+        not_a_user_session || impersonator_mismatch
+    }
+
     /// Maps an SDK `SessionState.reason` into our error. An empty reason (which the SDK never
     /// sends for a failure) is [`Reason::InvalidJwt`].
     pub(crate) fn rejection(reason: &str) -> crate::Error {
@@ -106,6 +145,13 @@ impl std::fmt::Debug for Verifier {
             .field("workos", &self.workos)
             .finish_non_exhaustive()
     }
+}
+
+/// The JSON payload of a JWT, unverified.
+fn payload(token: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// 32 random bytes as 64 lowercase hex characters: the format the SDK's seal requires.

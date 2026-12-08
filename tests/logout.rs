@@ -12,7 +12,9 @@ use laravel_workos::WithWorkos;
 use laravel_workos::events::SignedOut;
 use laravel_workos::session::{SESSION_KEY, TokenSet};
 use laravel_workos::store::MemoryStore;
-use laravel_workos::testing::{FakeWorkos, TestWorkos, TokenBuilder, profile, session_with_tokens};
+use laravel_workos::testing::{
+    FakeWorkos, Outcome, TestWorkos, TokenBuilder, profile, session_with_tokens,
+};
 
 const CLIENT: &str = "client_test";
 const LOGOUT_URL: &str = "https://api.workos.com/user_management/sessions/logout";
@@ -150,8 +152,11 @@ async fn without_a_workos_session_logout_only_logs_out_locally(app: Application)
     // A guest.
     logout(&app).await.assert_redirect_to("/");
 
-    // Tokens that don't verify (PHP: `decodeAccessToken` fails).
+    // Tokens that don't verify (PHP: `decodeAccessToken` fails) and don't refresh: the session
+    // middleware logs out and redirects to `/` before the route runs. (Tokens that do refresh
+    // become a WorkOS session again, which the route then ends at WorkOS.)
     let forged = TokenSet::new("not.a.jwt", "refresh_x");
+    fake().next_refresh(Outcome::InvalidGrant);
     logout(&app)
         .with_session(session_with_tokens(&forged))
         .await

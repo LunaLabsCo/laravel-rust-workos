@@ -37,7 +37,7 @@ async fn dashboard(Authenticated(user): Authenticated<WorkosUser>) -> String {
 }
 
 fn main() {
-    // U9: `app().run()` once the session middleware (U7) is in.
+    // U9: `app().run()` (the session middleware is in since U7).
     let _ = app;
 }
 
@@ -102,6 +102,12 @@ mod tests {
             .with_cookies_from(&callback)
             .await
             .assert_see("dashboard for taylor@example.com");
+
+        // The session middleware verified the stored token and inserted the member.
+        app.get("/")
+            .with_cookies_from(&callback)
+            .await
+            .assert_see("hello taylor@example.com (None)");
 
         let logout = app
             .post("/workos/logout")
