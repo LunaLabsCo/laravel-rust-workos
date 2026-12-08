@@ -1,9 +1,16 @@
 //! WorkOS webhooks (v0.2): `POST /webhooks/workos`, outside every middleware group.
 //!
+//! **Not implemented in 0.1:** the route isn't registered, and [`handle`], [`verify`],
+//! [`EventSync::apply`], [`events::dispatch`] and [`poller::poll_once`] panic. This module
+//! documents the planned design.
+//!
 //! The handler verifies the `WorkOS-Signature` header over the raw body (180 s tolerance, 400 on
 //! failure), applies user changes to the store inline through [`EventSync`] (a store error is a 5xx,
 //! so WorkOS retries; Q9), then dispatches typed [`events`] in the background. The Events API
 //! [`poller`] feeds the same [`EventSync::apply`] (Q8).
+
+// W1–W4 (v0.2) stubs: the bodies are `todo!()`, so parameters and fields are unused.
+#![allow(unused_variables, dead_code)]
 
 use laravel::http::{Request, Response};
 

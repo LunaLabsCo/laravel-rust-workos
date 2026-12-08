@@ -1,5 +1,8 @@
 //! session-sealed (v0.3): the WorkOS tokens and a slim profile live in a sealed cookie.
 //!
+//! **Not implemented in 0.1:** the middleware, the guard and [`encrypt_cookies_except`] panic.
+//! This page documents the planned design.
+//!
 //! [`SealedSession`] runs globally: it unseals `wos-session` (trying the current cookie password,
 //! then each previous one, and re-sealing under the current one), verifies, refreshes an expired
 //! token, and sets the re-sealed cookie on the response. Routes then use
@@ -11,6 +14,9 @@
 //! The cookies must not go through the framework's `EncryptCookies`. The provider replaces it with
 //! `EncryptCookies::except(["wos-session", "wos-pending"])`; apps that set their own except-list
 //! use [`encrypt_cookies_except`].
+
+// S1–S3 (v0.3) stubs: the bodies are `todo!()`, so their parameters are unused.
+#![allow(unused_variables)]
 
 use laravel::auth::RequestGuard;
 use laravel::cookie::EncryptCookies;

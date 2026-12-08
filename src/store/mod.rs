@@ -118,7 +118,11 @@ impl<U> Synced<U> {
     }
 }
 
-/// One verified change from a webhook or the Events API (v0.2), for [`UserStore::apply`].
+/// One verified change from a webhook or the Events API, for [`UserStore::apply`].
+///
+/// **Not implemented in 0.1** (`webhooks` is a v0.2 feature): nothing produces these yet.
+#[cfg(feature = "webhooks")]
+#[cfg_attr(docsrs, doc(cfg(feature = "webhooks")))]
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum StoreChange {
@@ -172,6 +176,10 @@ pub trait UserStore: Send + Sync + Sized + 'static {
 
     /// Webhook path (v0.2): apply one verified change. Must ignore an update older than the
     /// stored one (Q10). Stores that keep nothing locally can keep the default no-op.
+    ///
+    /// **Not implemented in 0.1:** nothing calls it yet, and `DbStore`/`ModelStore` panic.
+    #[cfg(feature = "webhooks")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "webhooks")))]
     fn apply(&self, change: &StoreChange) -> impl Future<Output = laravel::Result<()>> + Send {
         let _ = change;
         async { Ok(()) }

@@ -1,9 +1,19 @@
-//! The demo app (U9 fills it in): AuthKit login, a policy over `Member<WorkosUser>`, logout.
-//! It compiles against the crate's public API, so signature changes break CI here first.
+//! The demo app: AuthKit login, a policy over `Member<WorkosUser>`, logout.
+//!
+//! It compiles against the crate's public API, so signature changes break CI here first, and its
+//! test runs the whole flow against the in-process `FakeWorkos`.
+//!
+//! To try it against a real WorkOS environment, set `APP_KEY`, `WORKOS_CLIENT_ID`,
+//! `WORKOS_API_KEY` and `WORKOS_REDIRECT_URL` (`http://localhost:8000/workos/callback`, also
+//! registered in the WorkOS dashboard), then `cargo run -p demo`. Users live in memory
+//! (`MemoryStore`), so a restart forgets them; a real app picks `WorkosApiStore` or `DbStore`.
+
+use std::process::ExitCode;
 
 use laravel::Application;
-use laravel::auth::{Authenticate, Authenticated};
+use laravel::auth::{Authenticate, Authenticated, policy};
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::Request;
 use laravel_workos::prelude::*;
 use laravel_workos::store::MemoryStore;
 use laravel_workos::{Member, WorkosUser};
@@ -16,6 +26,8 @@ pub fn builder() -> ApplicationBuilder {
             routing.web(|r| {
                 r.get("/", home);
                 r.get("/dashboard", dashboard).middleware(Authenticate);
+                r.get("/orgs/{org}/projects", projects)
+                    .middleware(Authenticate);
             });
         })
 }
@@ -25,6 +37,7 @@ pub fn app() -> Application {
     builder().create()
 }
 
+/// Public: a guest gets `None`, a signed-in user their member.
 async fn home(member: Option<Member<WorkosUser>>) -> String {
     match member {
         Some(member) => format!("hello {} ({:?})", member.email, member.organization()),
@@ -32,13 +45,51 @@ async fn home(member: Option<Member<WorkosUser>>) -> String {
     }
 }
 
+/// Behind `Authenticate`: the session guard's user, as in any Laravel Rust app.
 async fn dashboard(Authenticated(user): Authenticated<WorkosUser>) -> String {
     format!("dashboard for {}", user.email)
 }
 
-fn main() {
-    // U9: `app().run()` (the session middleware is in since U7).
-    let _ = app;
+/// An organization's projects page.
+struct Organization {
+    id: String,
+}
+
+struct OrganizationPolicy;
+
+/// Policies see the user plus the verified WorkOS claims of the session.
+#[policy]
+impl OrganizationPolicy {
+    /// Admins may do anything.
+    fn before(member: &Member<WorkosUser>) -> Option<bool> {
+        member.has_role("admin").then_some(true)
+    }
+
+    /// Members of the organization with the `projects:read` permission.
+    pub fn view_projects(member: &Member<WorkosUser>, org: &Organization) -> bool {
+        member.in_org(&org.id) && member.can_do("projects:read")
+    }
+}
+
+/// `GET /orgs/{org}/projects`: `403` unless the policy allows it.
+async fn projects(request: Request) -> laravel::Result<String> {
+    let org = Organization {
+        id: request
+            .uri()
+            .path()
+            .split('/')
+            .nth(2)
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    request
+        .authorize::<Member<WorkosUser>, _, _>(OrganizationPolicy::view_projects, &org)
+        .await?;
+    Ok(format!("projects of {}", org.id))
+}
+
+fn main() -> ExitCode {
+    builder().run()
 }
 
 #[cfg(test)]
@@ -46,7 +97,8 @@ mod tests {
     use laravel::Application;
     use laravel::config::Env;
     use laravel::testing::MakesHttpRequests;
-    use laravel_workos::testing::{FakeWorkos, TestWorkos, profile};
+    use laravel_workos::WorkosUser;
+    use laravel_workos::testing::{FakeWorkos, MemberBuilder, TestWorkos, profile};
 
     fn create() -> Application {
         let mut env = Env::default();
@@ -119,5 +171,40 @@ mod tests {
             to.starts_with("https://api.workos.com/user_management/sessions/logout?session_id="),
             "{to}"
         );
+    }
+
+    #[laravel::test(app = create)]
+    async fn the_policy_reads_the_members_claims(app: Application) {
+        let user = WorkosUser::from(&profile("user_02", "ada@example.com"));
+
+        let reader = MemberBuilder::new(user.clone())
+            .org("org_acme")
+            .permissions(["projects:read"])
+            .build();
+        app.get("/orgs/org_acme/projects")
+            .acting_as(&reader)
+            .await
+            .assert_ok()
+            .assert_see("projects of org_acme");
+        app.get("/orgs/org_other/projects")
+            .acting_as(&reader)
+            .await
+            .assert_status(403);
+
+        let no_permission = MemberBuilder::new(user.clone()).org("org_acme").build();
+        app.get("/orgs/org_acme/projects")
+            .acting_as(&no_permission)
+            .await
+            .assert_status(403);
+
+        let admin = MemberBuilder::new(user).role("admin").build();
+        app.get("/orgs/org_other/projects")
+            .acting_as(&admin)
+            .await
+            .assert_ok();
+
+        app.get("/orgs/org_acme/projects")
+            .await
+            .assert_redirect_to("/workos/login");
     }
 }

@@ -70,9 +70,12 @@ pub fn profile(workos_id: impl Into<String>, email: impl Into<String>) -> Profil
 }
 
 /// Signs webhook bodies the way WorkOS does (`t=<ms>,v1=<hex hmac>`).
+///
+/// **Not implemented in 0.1:** [`signature`](Self::signature) panics.
 #[cfg(feature = "webhooks")]
 #[cfg_attr(docsrs, doc(cfg(feature = "webhooks")))]
 #[derive(Clone, Debug)]
+#[allow(dead_code, reason = "W1 (v0.2) stub")]
 pub struct WebhookBuilder {
     secret: String,
     timestamp: std::time::SystemTime,
@@ -96,6 +99,7 @@ impl WebhookBuilder {
     }
 
     /// The `WorkOS-Signature` header value for `body`.
+    #[allow(unused_variables, reason = "W1 (v0.2) stub")]
     pub fn signature(&self, body: &str) -> String {
         todo!("W1: workos::compute_webhook_signature")
     }

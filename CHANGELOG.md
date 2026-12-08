@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to this crate are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows [Semantic Versioning](https://semver.org/) (0.x: a minor release may break the API).
+
+## [Unreleased]
+
+## [0.1.0] - unreleased
+
+The first release: WorkOS AuthKit login for Laravel Rust 0.2 with sessions in the Laravel session, roles and permissions in policies, three user stores, and a testing kit. Built on `laravel-rust =0.2.0` and `workos =3.7.0`. MSRV 1.99.
+
+### Added
+
+- **One-line setup:** `Application::configure().with_workos::<Store>()` adds the service provider and the session guard. The explicit form is `WorkosServiceProvider::<S>` + `laravel_workos::auth::<S>`.
+- **Configuration** from `WORKOS_*` env vars (`WorkosConfig`). Missing credentials are reported at first use, and malformed values fail at boot. `Debug` redacts the secrets.
+- **Routes** `GET /workos/login`, `GET /workos/callback`, `POST /workos/logout` in the `web` group (`WORKOS_PREFIX`, `WORKOS_ROUTES`):
+  - Login: AuthKit with PKCE and a random state. The `screen_hint`, `domain_hint`, `login_hint` and `organization_id` query parameters pass through. The login route is marked as the app's login page (`WORKOS_MARK_LOGIN_PAGE`).
+  - Callback: a single-use constant-time state check (403), the code exchange with Radar fields, the store sync, the session login, and a redirect to a same-origin previous page or `WORKOS_HOME`.
+  - Logout: a local logout, then WorkOS's logout URL (an expired but genuine token still ends the WorkOS session).
+  - Inertia requests get `409` + `X-Inertia-Location`.
+- **Session middleware** (`WorkosSession<S>`, appended to the `web` group): it verifies the access token with the SDK's checks on every request, then refreshes once on any failure a refresh could fix. Refresh is single-flight per refresh token, with a 30-second reuse window, so concurrent requests make one WorkOS call. The middleware then inserts `Member<U>`.
+- **`Member<U>`:** the app's user plus the verified claims (`organization()`, `role()`, `roles()`, `permissions()`, `session_id()`, `impersonator()`), with `has_role`, `can_do` and `in_org` for `#[policy]` impls. It works as an extractor (`Member<U>`, `Option<Member<U>>`), with `Auth<Member<U>>`, and with `request.authorize::<Member<U>, ..>`. The abilities `has_permission`, `has_role` and `in_organization` are ready-made.
+- **Stores:**
+  - `WorkosApiStore` (`store-workos`, default): users from the WorkOS API through the Laravel cache (`WORKOS_USER_CACHE_TTL`).
+  - `DbStore` (`store-db`): the PHP package's `users` columns, with a migration that creates the table or adds the missing columns.
+  - `MemoryStore` (`store-memory`).
+  - `UserStore` for custom stores, and `Users<S>` as the framework `UserProvider`.
+- **Events:** `SignedIn`, `SignedOut`, `SessionRefreshed`, `SessionInvalidated`, `UserRegistered`.
+- **Testing kit** (`testing`):
+  - `FakeWorkos`, an in-process WorkOS with request recording and scripted refresh outcomes.
+  - `TestWorkos::install`.
+  - `TokenBuilder`, which mints RS256 tokens.
+  - `MemberBuilder` for `acting_as(&member)`.
+  - `session_with_tokens`.
+- **A boot warning** when `SESSION_DRIVER=cookie`.
+- **`examples/demo`:** a runnable app with login, a policy over `Member<WorkosUser>`, and logout, tested end to end against `FakeWorkos`.
+
+### Behaviour to know
+
+- **A failed refresh logs the user out, including during a WorkOS outage** (PHP behaviour). The middleware dispatches `SessionInvalidated`, then redirects to `/`, or returns `401` for JSON.
+- **A guest authorizing against `Member<U>` on a `web` route gets `403`**, not the framework's `500`.
+- **Single-flight refresh is per process.** Use sticky sessions with several servers.
+- **"Differences from laravel/workos (PHP)"** in the README lists every deliberate deviation.
+
+### Not implemented yet
+
+- `session-sealed` (v0.3), `store-model` (v0.2) and `webhooks` (v0.2) compile, so their planned API is visible, but their functions panic with `todo!()`. `UserStore::apply` and `StoreChange` exist only with `webhooks`.
+- The account routes (password reset, email change, account deletion) and the `workos:cookie-password` and `workos:sync-events` commands are planned.
+- There is no organization switching and no `RequireOrganization` (by design for 0.1).
+
+[Unreleased]: https://github.com/LunaLabsCo/laravel-rust-workos/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/LunaLabsCo/laravel-rust-workos/releases/tag/v0.1.0

@@ -11,7 +11,7 @@ keywords = ["laravel", "workos", "authkit", "auth", "sso"]
 categories = ["authentication", "web-programming"]
 # The demo app lives at examples/demo as its own workspace member, not as an example target.
 autoexamples = false
-exclude = ["docs/", ".github/", "examples/", "xtask/"]
+exclude = [".cargo/", "docs/", ".github/", "examples/", "xtask/"]
 
 [lib]
 name = "laravel_workos"
@@ -25,12 +25,14 @@ default = ["session-laravel", "store-workos"]
 
 # Session modes. At least one is required (see the guards in src/lib.rs).
 session-laravel = []
+# Not implemented in 0.1 (v0.3): compiles, but its functions panic.
 session-sealed = []
 
 # User stores. Each store is its own type; the app names the one it wants.
 store-memory = []
 store-workos = []
 store-db = ["laravel-rust/database"]
+# Not implemented in 0.1 (v0.2): compiles, but `ModelStore` panics.
 store-model = ["laravel-rust/database"]
 
 # Database driver passthroughs. `store-db` / `store-model` need one of these (or the
@@ -39,7 +41,8 @@ sqlite = ["laravel-rust/database-sqlite"]
 postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]
 
-# Webhook route, store sync, typed events and the Events API poller (v0.2).
+# Webhook route, store sync, typed events and the Events API poller.
+# Not implemented in 0.1 (v0.2): compiles, but its functions panic.
 webhooks = []
 
 # The test kit: token minting, an in-process fake WorkOS, acting helpers.

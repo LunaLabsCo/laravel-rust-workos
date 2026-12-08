@@ -1,5 +1,9 @@
-//! Account passthroughs (v0.2, PHP parity): password reset, email change, account deletion.
-//! Registered under `{prefix}/account` in the `web` group, for signed-in members.
+//! Account passthroughs (W6, v0.2, PHP parity): password reset, email change, account deletion.
+//! They will be registered under `{prefix}/account` in the `web` group, for signed-in members.
+//!
+//! Not implemented in 0.1: the module is private and nothing routes to it.
+
+#![allow(dead_code, unused_variables)]
 
 use laravel::http::{Request, Response};
 

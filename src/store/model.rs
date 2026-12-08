@@ -1,11 +1,16 @@
+// W5 (v0.2) stub: the bodies are `todo!()`, so their parameters are unused.
+#![allow(unused_variables)]
+
 use std::marker::PhantomData;
 
 use laravel::auth::Authenticatable;
 use laravel::container::Container;
 
-use super::{Profile, StoreChange, Synced, UserStore};
+#[cfg(feature = "webhooks")]
+use super::StoreChange;
+use super::{Profile, Synced, UserStore};
 
-/// The app's own Active Record user model, for `ModelStore<M>` (v0.2).
+/// The app's own Active Record user model, for `ModelStore<M>` (v0.2, not implemented in 0.1).
 ///
 /// The model needs nullable `password` and `remember_token` columns, because the framework's
 /// derive requires them (gap L15).
@@ -19,6 +24,8 @@ pub trait WorkosModel: Authenticatable + Clone {
 }
 
 /// Users in the app's own model (v0.2).
+///
+/// **Not implemented in 0.1:** every method panics. Use [`DbStore`](super::DbStore) for now.
 pub struct ModelStore<M>(PhantomData<fn() -> M>);
 
 impl<M> std::fmt::Debug for ModelStore<M> {
@@ -46,6 +53,7 @@ impl<M: WorkosModel> UserStore for ModelStore<M> {
         todo!("W5")
     }
 
+    #[cfg(feature = "webhooks")]
     async fn apply(&self, change: &StoreChange) -> laravel::Result<()> {
         todo!("W5")
     }
