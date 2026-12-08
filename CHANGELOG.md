@@ -50,6 +50,15 @@ All notable changes to this crate are documented here. The format follows [Keep 
 
 - **After login the user lands on the app's page under our route prefix that they tried to visit**, such as `/workos/admin`. The callback treated every path under `WORKOS_PREFIX` as one of our routes and dropped it, so it landed on `WORKOS_HOME`. Only our `login`, `callback` and `logout` paths are skipped now.
 
+- **`signin`, from a live run against WorkOS staging** (`docs/research/live-signin.md`):
+  - A TOTP code posted more than 10 minutes after its challenge was created (WorkOS's `one_time_code_expired`; the pending sign-in lasts 15) no longer fails every later code. The crate starts a new challenge and tries the same code once more.
+  - `signin::reset_password` returns `email_verified: true`. WorkOS answers with the user as it was before the reset.
+  - WorkOS's password-rule messages are trimmed.
+  - `FakeWorkos` now answers like WorkOS:
+    - weak passwords are `400`, with `password_reset_error` on a reset;
+    - TOTP challenges lock per challenge, and expire (`expire_totp_challenges`);
+    - codes fail with WorkOS's messages.
+
 - `tests/db_store.rs`'s `another_store_does_not_get_the_users_migration` used sqlite whatever `DB_URL` said, which failed the Postgres and MySQL CI rows.
 
 ### Documented

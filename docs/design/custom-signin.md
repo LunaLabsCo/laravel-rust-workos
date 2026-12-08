@@ -1,6 +1,6 @@
 # Design: your own sign-in screens, with WorkOS behind them
 
-Status: **accepted; built (C0–C9, §12 complete).** Date: 2026-12-08. The units: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C2 (password sign-in: `POST /login`, `DELETE /pending`, the library calls and their `Outcome`), C3 (the verify-email step and magic codes: `src/routes/signin/`), C4 (sign-up and invitations: `src/signin/register.rs`, `src/signin/invitation.rs`, `src/routes/signin/register.rs`, `Refused`), C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`), C6 (TOTP: `src/signin/two_factor.rs`, `src/routes/signin/two_factor.rs`), C7 (organizations, SSO, OAuth buttons, `WORKOS_LOGOUT=revoke`), C8 (Radar: `src/signin/radar.rs`, `src/routes/signin/radar.rs`) and C9 (the README section, the dashboard checklist, the demo's sign-in page, `InvitationAccepted` on the AuthKit path). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)** to **(C9)**. What still needs a live run against WorkOS is listed in §12.
+Status: **accepted; built (C0–C9, §12 complete).** Date: 2026-12-08. The units: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C2 (password sign-in: `POST /login`, `DELETE /pending`, the library calls and their `Outcome`), C3 (the verify-email step and magic codes: `src/routes/signin/`), C4 (sign-up and invitations: `src/signin/register.rs`, `src/signin/invitation.rs`, `src/routes/signin/register.rs`, `Refused`), C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`), C6 (TOTP: `src/signin/two_factor.rs`, `src/routes/signin/two_factor.rs`), C7 (organizations, SSO, OAuth buttons, `WORKOS_LOGOUT=revoke`), C8 (Radar: `src/signin/radar.rs`, `src/routes/signin/radar.rs`) and C9 (the README section, the dashboard checklist, the demo's sign-in page, `InvitationAccepted` on the AuthKit path). Then a live run of C2–C8 against WorkOS staging ([live-signin](../research/live-signin.md), `tests/live_signin.rs`). Where C0's measurements, a unit's build or the live run changed the design, the text says so with **(C0)** to **(C9)** or **(Live)**. What the live run couldn't reach is in §12's last column.
 
 Today the crate does only hosted AuthKit: `GET /workos/login` redirects to WorkOS, and `GET /workos/callback` comes back with a code. This design adds a second way in. The app renders its own sign-in, sign-up, reset and code screens. The crate turns what those screens post into WorkOS User Management API calls, keeps the multi-step state, and signs the user in through the same `SessionLogin` path the callback uses.
 
@@ -72,17 +72,22 @@ Sources, all read on 2026-12-08:
   - Verification codes and reset tokens last **15 minutes**. A pending token is single use; its lifetime is in the spike report.
   - WorkOS allows **3 wrong codes**; the 4th answer is `one_time_code_too_many_attempts`, after which the right code fails too.
   - An unknown email on the password grant is `400 invalid_credentials`, like a wrong password.
+
+  **(Live)** With MFA required on staging ([live-signin](../research/live-signin.md)):
+  - `mfa_enrollment` and `mfa_challenge` are **403** too, both with the full `user`; `mfa_challenge` adds `authentication_factors: [{id, type: "totp"}]`.
+  - MFA comes **before** organization selection: the TOTP grant answers `organization_selection_required`.
+  - The 3-wrong-codes lock is **per code**, not per pending token. A resend's code, a new magic code, or a new TOTP challenge works on the same pending sign-in after a lock.
 - **Sign-up.** There is no sign-up endpoint. The flow is:
   1. `POST /user_management/users` (create user; no `invitation_token` field);
   2. the password grant (with `radar_auth_attempt_id` from step 1).
 
   Email verification is "always on". An unverified user's first authenticate returns `email_verification_required`, unless the user was created with `email_verified: true`, signs up within 10 minutes of an invitation email, or resets their password.
 - **Magic auth.**
-  - `POST /user_management/magic_auth` creates a 6-digit code that lasts 10 minutes. The docs say it works for "sign in **or sign up**".
+  - `POST /user_management/magic_auth` creates a 6-digit code that lasts 10 minutes. The docs say it works for "sign in **or sign up**". **(Live)** 600 s measured. For an unknown email, the call itself creates the WorkOS user (unverified), before the code is entered, while sign-up is allowed. A magic grant verifies an unverified user's email.
   - Then `grant_type=urn:workos:oauth:grant-type:magic-auth:code` with `email` and `code`.
 - **Password reset.**
   - `POST /user_management/password_reset` returns `password_reset_token` and `password_reset_url`.
-  - `POST /user_management/password_reset/confirm` takes `{token, new_password}`. It verifies the email and **revokes all the user's sessions**.
+  - `POST /user_management/password_reset/confirm` takes `{token, new_password}`. It verifies the email and **revokes all the user's sessions**. **(Live)** Its `{user}` is the user as it was *before* the reset (`email_verified: false` for an unverified one), though the email is verified by then. A weak password there is `400 password_reset_error`, not `password_strength_error`.
 - **TOTP.**
   - Enrol: `POST /user_management/users/{id}/auth_factors` (`type: "totp"`). It returns the factor (`qr_code`, `secret`, `uri`) **and** a challenge.
   - Challenge: `POST /auth/factors/{id}/challenge`.
@@ -102,7 +107,9 @@ Sources, all read on 2026-12-08:
   | password reset | 3 / 60 s per email |
 
   WorkOS sees **the app server's** IP, not the person's. So the app must throttle per client IP itself, and pass `ip_address` so Radar can do its part.
-- **Radar for the API is a preview** (ask support), and starts in log mode.
+
+  **(Live)** Staging didn't enforce the `authenticate` and reset limits in a burst: 40 wrong passwords in 12 s and 20 resets in a minute, for one email, never answered `429`. `magic_auth` did, on the 4th call: `429 too_many_requests` with `Retry-After: 600`. The crate's own throttles are what stops guessing. WorkOS stores the `ip_address` and `user_agent` the crate sends on the session.
+- **Radar for the API is a preview** (ask support), and starts in log mode. **(Live)** Not active on staging: `signals_id` is accepted and ignored, and `create_user` returns no `radar_auth_attempt_id`.
   - Blocks return `policy_denied`.
   - A missing IP in Decision mode returns `422 ip_address_required`.
 
@@ -455,6 +462,7 @@ Every grant call passes `ip_address = request.ip()` (honours `TRUSTED_PROXIES`) 
   - When the app sends them (§7), the crate calls `get_email_verification(email_verification_id)` and dispatches `EmailVerificationCodeCreated { email, code, expires_at }` for the app's mailer.
 - **Code:** `authenticate_with_email_verification { code, pending_authentication_token }`.
 - **Resend:** `send_verification_email(user_id)`, the user ID read from `get_email_verification(email_verification_id)` (**(C0)** the continuation body has no `user`), throttled to 1 per 60 s per user (WorkOS: 3/60 s), with Fortify's `status = "verification-link-sent"`. **(C0)** A resend restarts the pending state's 15 minutes (`created_at = now`): the old pending token accepts the new code (measured at 17 minutes, after the first code had expired).
+- **(Live)** The resend's new code lives under a new verification ID that WorkOS doesn't return. `GET email_verification/{old id}` keeps answering the old, now invalid, code. The old pending token accepts the newest code, and a resend lifts WorkOS's lock (it locks per code).
 - **(C3) As built:** the resend also resets the wrong-code count, since there's a new code. Whether WorkOS's own 3-wrong-codes lock counts per code or per pending token isn't measured; either way the crate forgets the state when WorkOS answers `one_time_code_too_many_attempts`. The throttle key is `workos:verify:{user_id}`, a field error on `code`. The user ID is cached in the pending state after the first lookup.
 
 ### 5.5 Organization selection
@@ -464,7 +472,7 @@ Organization *switching* is out of scope (Q5). Selection at sign-in is not, beca
 2. `POST /organization {organization_id}` must be one of them.
 3. `authenticate_with_organization_selection`.
 
-`Member::organization()` then holds the chosen one, as today.
+`Member::organization()` then holds the chosen one, as today. **(Live)** With MFA required, the selection comes after the TOTP step, and the grant signs in to the chosen organization with its role.
 
 **(C7)** As built (`routes::select_organization`):
 - An ID the pending state didn't list is `validation.in` on `organization_id`, without asking WorkOS; a missing one is the framework's `required`. The pending state stays for another try.
@@ -488,7 +496,10 @@ Organization *switching* is out of scope (Q5). Selection at sign-in is not, beca
 - **The enrolment is created by the step's first `signin::props`** (the QR code must be on the page before a code can exist), or by the first code if no page read it. `totp_issuer` is `APP_NAME` (`laravel::config().app.name`) and `totp_user` the email. The enrolment's own challenge is used for the grant; `challenge_factor` is never called on that step. The new factor is also kept in `factors`, so the spike's fallback (`challenge_factor` on it) is one line if the live run needs it.
 - One route for both steps, `POST {prefix}/two-factor-challenge {code}` (Fortify's path and field; no `recovery_code`). It answers like the other code steps: a wrong code is a field error on `code`, the 3rd ends the sign-in (C3's count, in `codes::answer`), a dead token or WorkOS's own lock is "start again", and a continuation (an organization to pick) is the next step.
 - **Throttle (new):** five codes a minute per email (`workos:two-factor:{email}`), Fortify's `two-factor` limiter (5 a minute per login). Without it, a visitor who knows the password could restart the sign-in after every 3 wrong codes.
-- Modelled on the reference, not measured (MFA was off on staging): a wrong TOTP code is `invalid_one_time_code` (anything else unmapped would be a `500`), and the enrolment's challenge works with the TOTP grant.
+- ~~Modelled on the reference, not measured~~ **(Live) Measured:** a wrong TOTP code is `400 invalid_one_time_code`, and the enrolment's challenge works with the TOTP grant.
+  - WorkOS locks a **challenge** after 3 wrong codes (the 4th is `one_time_code_too_many_attempts`). A new challenge on the same pending token starts over, so the crate's end-at-three plus its throttle is the real limit.
+  - **A challenge lasts 10 minutes, the pending sign-in 15.** A code on an expired challenge is `400 one_time_code_expired`. The crate kept the dead challenge, so a visitor who came back to the QR code after 10 minutes could never finish. `signin::two_factor` now answers `one_time_code_expired` with a new `challenge_factor` on the factor (it works on a just-enrolled one) and sends the same code once more.
+  - **An abandoned enrolment** leaves no listed factor (`GET …/auth_factors` shows only verified ones), and the next sign-in is `mfa_enrollment` again, so §13's "known wart" is invisible to the user.
 
 ### 5.7 Password reset (folds W6's reset into this work)
 
@@ -502,6 +513,7 @@ Organization *switching* is out of scope (Q5). Selection at sign-in is not, beca
   - On success: redirect to the login page with `passwords.reset`. The user is **not** signed in, because WorkOS just revoked all their sessions, and Laravel Rust's broker doesn't log in either.
   - If the user is currently signed in to this browser, the next refresh logs them out (Q15). This needs no special code. **(C5)** So a browser stays signed in until its access token next refreshes (about five minutes at most), not until the next request; the fake answers the old refresh token with the spike's `400 invalid_grant` "Session has already ended.", and the test checks the logout and `SessionInvalidated { reason: RefreshTokenRevoked }`.
 - **Errors:** `password_reset_error.errors[]` → `password`. A bad or expired token → `invalid!(email => "This password reset token is invalid.")` (`passwords.token`).
+- **(Live)** `signin::reset_password`'s `Profile` now says `email_verified: true` on success: WorkOS's answer carries the pre-reset user, though it verified the address. A sign-in after a reset skips the verify step.
 - **The WorkOS dashboard's "password reset URL"** must point at the app's reset page whatever sends the email. Otherwise WorkOS's own email links to AuthKit's page. The README says so.
 
 W6's other passthroughs (email change, account deletion) stay W6 and reuse §6's error mapping.
@@ -520,6 +532,7 @@ The crate doesn't send WorkOS invitations: that's an admin action in the app, an
   - The checked invitation rides in the pending state (`PendingState.invitation`), so `InvitationAccepted` fires from whichever step finishes the sign-in (`outcome::finish` reads it; a first call that signs in at once passes it to `finish_with`). The event is `signin::InvitationAccepted`.
   - The role isn't read from the invitation: it reaches `Member::role()` through the token's `role` claim, as designed.
   - **(C9)** `GET /login?invitation_token=` dispatches `InvitationAccepted` too, so both paths match. With `WORKOS_SIGNIN_INVITATIONS=true`, the login looks the invitation up when it starts and carries it in `LoginState`; the callback dispatches the event after `SignedIn`, and a continuation hands it to the pending state, so the step that finishes dispatches it. The lookup is a WorkOS call any guest can trigger, so it is limited to six a minute per IP (`workos:invitation:{ip}`); over that, nothing is looked up. A token that isn't looked up, or doesn't look up (unknown, no longer pending, WorkOS failing), still goes to WorkOS unchecked, as before: the event is a hook, not a gate. On every path the event fires only when the user who signed in has the invited email (the custom routes checked it before the grant; AuthKit is trusted to accept an invitation only for its email, which isn't measured).
+  - **(Live)** Measured end to end. `POST /register` with a fresh invitation signs in with the invitation's organization and role and no verify step; 11 minutes later it goes through `verify-email` first. A used token (`state: "accepted"`) and an unknown one (`404 entity_not_found`) are the same field error. `list_users { email }` is an exact, case-insensitive match. A weak password on `update_user` is `400 password_strength_error` with `errors[]`.
 
 ### 5.9 SSO-required, Radar, email completion
 
@@ -583,7 +596,7 @@ One environment-wide setting, `WORKOS_EMAILS=workos|app` (default `workos`), plu
 | Email | `workos` (default) | `app` |
 | --- | --- | --- |
 | Magic code | WorkOS sends it, in `WORKOS_LOCALE` | `MagicCodeCreated { email, code, expires_at, workos_id }` from the `create_magic_auth` response **(C3: built, `signin::MagicCodeCreated`)** |
-| Email verification | WorkOS sends it on the continuation | `EmailVerificationCodeCreated { email, code, expires_at }` (crate calls `get_email_verification`). **(C3) Not built:** the resend answers only `{user}`, with no new verification ID or code, so whether `get_email_verification` on the old ID then returns the new code needs a live run. Until then `WORKOS_EMAILS=app` covers magic codes only |
+| Email verification | WorkOS sends it on the continuation | `EmailVerificationCodeCreated { email, code, expires_at }` (crate calls `get_email_verification`). **(C3) Not built:** the resend answers only `{user}`, with no new verification ID or code. **(Live)** And `get_email_verification` on the old ID returns the old, invalid code, so a resend's code can't be read through the API. `WORKOS_EMAILS=app` covers magic codes and resets only; an app that mails its own verification codes can't offer a resend |
 | Password reset | WorkOS sends it; its link uses the dashboard's reset URL | `PasswordResetLinkCreated { email, token, url }` |
 | Invitation (accepting only) | WorkOS | the app sends its own (it created the invitation) |
 | Radar challenge | WorkOS always sends it | WorkOS always sends it |
@@ -627,7 +640,7 @@ Runtime switches (`WorkosConfig.signin`):
   - on the sign-in routes, `invalid!(email => message)`, a field error;
   - on the callback, `403`.
 
-  In both cases the crate **revokes the just-created WorkOS session** (`user_management().revoke_session`, SDK `user_management.rs:1823`), so no orphan WorkOS session is left.
+  In both cases the crate **revokes the just-created WorkOS session** (**(Live)** `200`, and the user's session list is empty after) (`user_management().revoke_session`, SDK `user_management.rs:1823`), so no orphan WorkOS session is left.
   - Ludus needs this: an uninvited WorkOS user must not get a bare local login (the hole the ludus inventory found in `create_from_profile`).
   - `MemoryStore`, `DbStore` and `WorkosApiStore` never refuse.
   - **(C4) As built:** `laravel_workos::Refused` (in `store`, no feature needed) is a `#[status(403)]` error: `Err(Refused::new("…").into())` from `create_from_profile` or any `UserStore::sync`. `complete_sign_in` revokes the session (the access token's `sid`) when the store's error is a `Refused` **or `Error::UserConflict`**, both deliberate refusals that would otherwise orphan a WorkOS session; a failed revoke is logged and the refusal stands. The sign-in routes turn it into `SignInError::Refused(message)`, a field error on `email`.
@@ -637,7 +650,7 @@ Runtime switches (`WorkosConfig.signin`):
 
 The tokens from every grant are the same WorkOS session tokens (same `sid`, rotating refresh token, and the same claims: `org_id`, `role`, `permissions`). The middleware, the single-flight refresh, Q15's logout-on-failure and `POST /logout` are unchanged.
 
-- **Optional `WORKOS_LOGOUT=redirect|revoke`** (default `redirect`, PHP). With `revoke`, logout calls `revoke_session(sid)` and redirects locally, so a custom-UI app never shows WorkOS's domain, not even as a bounce. The fake already serves `sessions/revoke`. **(C7)** Built without the `signin` feature (a hosted-only app can use it too). It redirects to `WORKOS_LOGOUT_REDIRECT` or `/`, and still dispatches `SignedOut`. If the revoke fails (WorkOS down), the local logout stands and the failure is logged at `warn`: the browser has lost its tokens either way, and failing the logout would only strand the user.
+- **Optional `WORKOS_LOGOUT=redirect|revoke`** (default `redirect`, PHP). With `revoke`, logout calls `revoke_session(sid)` and redirects locally, so a custom-UI app never shows WorkOS's domain, not even as a bounce. The fake already serves `sessions/revoke`. **(C7)** Built without the `signin` feature (a hosted-only app can use it too). It redirects to `WORKOS_LOGOUT_REDIRECT` or `/`, and still dispatches `SignedOut`. **(Live)** The real call answers `200` and the session is gone from the user's list. If the revoke fails (WorkOS down), the local logout stands and the failure is logged at `warn`: the browser has lost its tokens either way, and failing the logout would only strand the user.
 
 ---
 
@@ -676,6 +689,7 @@ The tokens from every grant are the same WorkOS session tokens (same `sid`, rota
   - The test client skips CSRF (as Laravel's does in tests), so CSRF on these routes is the `web` group's, not tested here.
 - **(C4) Built** (`src/testing/fake/users.rs`): `POST /user_management/users` (C0's `email_not_available` body for a taken email, `invalid_request_parameters` for one without `@`, `password_strength_error` for `"weak"`), `GET /user_management/users?email=` (the fake now keeps each request's query), `PUT /user_management/users/{id}`, `GET /user_management/invitations/by_token/{token}`. `fake.invite(email)` and `fake.invite_to(email, org, role)` return a token and, as WorkOS does, create the unverified user at once. A password or magic grant with the token accepts it, adds the membership with its role (the minted token's `role` claim), and verifies the email unless `fake.stale_invitations()` (sent more than 10 minutes ago). `fake.invitation_accepted(token)` and `fake.password_of(workos_id)` read the result. The email-verification grant now signs in to the user's memberships like the password grant (`orgs::memberships`, the split C6 made too). WorkOS's answers to a grant with a bad invitation token are guessed (`404`, `invite_not_pending`): the crate checks first, so they aren't reached.
 - **(C8) Built** (`src/testing/fake/radar.rs`): `testing::Continue::Radar` (`403 radar_email_challenge` with the pending token, `radar_challenge_id` and `user`; the code is `next_code`, else `123456`, read with `FakeWorkos::last_radar_code(email)`), the radar-email-challenge grant (3 wrong codes, then `one_time_code_too_many_attempts`; signs in through the user's `organizations`), `Continue::PolicyDenied` (`403 policy_denied` with a `radar_detection_id`), a `radar_auth_attempt_id` on the fake's `magic_auth`, and `PendingBuilder::radar_challenge(id)`. A block on another call is `reply_once`.
+- **(Live) Aligned with staging:** a weak password is `400` (`password_strength_error` on `create_user`/`update_user`, `password_reset_error` on a reset confirm) with WorkOS's two `errors[]` entries; a reset confirm answers the pre-reset user; TOTP challenges lock per challenge and can be expired (`FakeWorkos::expire_totp_challenges`); the code errors carry WorkOS's messages. `tests/live_signin.rs` reruns the live checks.
 - **Tests per unit** (§12) go through the routes for all three response kinds:
   - Inertia (`X-Inertia` → redirect + `errors`);
   - plain web (redirect + flashed `errors`);
@@ -782,15 +796,15 @@ Milestone **"signin"**: target the v0.2 release next to webhooks. W6's reset mov
 
 | Unit | Scope | Depends | Acceptance (tests) | Effort | Left for a live run |
 | --- | --- | --- | --- | --- | --- |
-| **C0 sandbox spike** ✅ | Against a real WorkOS staging environment (needs an API key from the user). Measure: the HTTP statuses of the continuation bodies; the pending-token and verification-code lifetimes; whether `create_user` and unknown-email `magic_auth` respect the "Sign up" toggle; whether the enrolment challenge works with the TOTP grant; whether `invitation_token` survives a continuation; whether a Laravel Rust bcrypt hash imports; what turning an email type off does; `pt-BR` emails. Results in `docs/research/spike-signin.md` | — | Every "not stated" in §1.1 answered or marked unknowable | 2.5 h | The spike's "needs dashboard" rows |
+| **C0 sandbox spike** ✅ | Against a real WorkOS staging environment (needs an API key from the user). Measure: the HTTP statuses of the continuation bodies; the pending-token and verification-code lifetimes; whether `create_user` and unknown-email `magic_auth` respect the "Sign up" toggle; whether the enrolment challenge works with the TOTP grant; whether `invitation_token` survives a continuation; whether a Laravel Rust bcrypt hash imports; what turning an email type off does; `pt-BR` emails. Results in `docs/research/spike-signin.md` | — | Every "not stated" in §1.1 answered or marked unknowable | 2.5 h | The spike's "needs dashboard" rows. **(Live)** The "Sign up" toggle turned off still needs the dashboard |
 | **C1 core** ✅ | `signin` feature; `Continuation` parsing from `raw_body`; `PendingState` + expiry + `PendingSignIn` extractor + `signin::props`; `complete_sign_in` extracted from the callback; `SignInError` + §6 mapping; config section and boot validation | C0 (statuses) | Callback behaviour unchanged (existing tests green); props snapshot test (`tests/signin_core.rs`) | 4 h | — |
 | **C2 password** ✅ | `POST /login`, Breeze throttle, `DELETE /pending`, `Redirect::intended`; fake password grant + `sign_in_with_password` | C1 | Inertia, web and JSON tests; throttle after 5; same message for an unknown email (`tests/signin_password.rs`) | 2.5 h | — |
-| **C3 verify + magic** ✅ | Email verification step + resend; magic-code send and verify; `WORKOS_EMAILS=app` events for both | C1 | Unverified user → code → signed in; resend throttle; magic for an unknown email answers "sent" (`tests/signin_codes.rs`) | 3 h | The verification event (§7); magic codes (Magic Auth was off) |
-| **C4 sign-up + invitations** ✅ | `POST /register`, `signin::register` library fn, strength errors, `invitation_token` accept + `InvitationAccepted`, `WorkosModel` `Refused` + session revoke | C2, C3 | Off by default (404); taken email; weak password `errors[]`; invite token → membership role in `Member` (`tests/signin_register.rs`) | 3 h | The invitation flow through the dashboard's invitation URL; the "Sign up" toggle against `create_user` |
-| **C5 password reset** ✅ | `/forgot-password`, `/reset-password`, `PasswordResetLinkCreated`, the README dashboard steps; W6's reset stub removed | C1 | Always "sent"; bad token → `passwords.token`; sessions revoked → the next request that refreshes logs out (`tests/signin_reset.rs`) | 2 h | A reset email through the dashboard's reset URL |
-| **C6 TOTP** ✅ | Challenge (lazy `challenge_factor`) and enrolment (lazy factor, QR in props) | C2 | Challenge and enrolment round trips; reload creates no second challenge (`tests/signin_two_factor.rs`) | 2.5 h | The enrolment's challenge on the TOTP grant; the wrong-code error (§5.6) |
-| **C7 orgs, SSO, OAuth** ✅ | Organization selection; `sso_required` redirect; auth-methods error; `GET /login` allow-list; callback continuations; `WORKOS_LOGOUT=revoke` | C1 | Google button → callback → verify-email step; crafted `connection_id` → 404 (`tests/signin_orgs_sso.rs`) | 3 h | `organization_authentication_methods_required` (needs an organization policy) |
-| **C8 Radar** ✅ | `signals_id` passthrough, `radar_auth_attempt_id` threading, email challenge step, `policy_denied` | C2, C4 | Fake Radar challenge round trip; blocked → generic error (`tests/signin_radar.rs`); C4's invitation through the TOTP step (`tests/signin_two_factor.rs`) | 1.5 h | All of Radar (a preview, §5.9) |
+| **C3 verify + magic** ✅ | Email verification step + resend; magic-code send and verify; `WORKOS_EMAILS=app` events for both | C1 | Unverified user → code → signed in; resend throttle; magic for an unknown email answers "sent" (`tests/signin_codes.rs`) | 3 h | ~~Magic codes~~ **(Live)** measured: they create the user at send and verify the email. The verification event stays unbuilt: the API can't return a resend's code (§7) |
+| **C4 sign-up + invitations** ✅ | `POST /register`, `signin::register` library fn, strength errors, `invitation_token` accept + `InvitationAccepted`, `WorkosModel` `Refused` + session revoke | C2, C3 | Off by default (404); taken email; weak password `errors[]`; invite token → membership role in `Member` (`tests/signin_register.rs`) | 3 h | ~~The invitation flow~~ **(Live)** measured (§5.8). The "Sign up" toggle turned off against `create_user` still needs the dashboard |
+| **C5 password reset** ✅ | `/forgot-password`, `/reset-password`, `PasswordResetLinkCreated`, the README dashboard steps; W6's reset stub removed | C1 | Always "sent"; bad token → `passwords.token`; sessions revoked → the next request that refreshes logs out (`tests/signin_reset.rs`) | 2 h | **(Live)** The reset API measured (§5.7); the email itself needs an inbox |
+| **C6 TOTP** ✅ | Challenge (lazy `challenge_factor`) and enrolment (lazy factor, QR in props) | C2 | Challenge and enrolment round trips; reload creates no second challenge (`tests/signin_two_factor.rs`) | 2.5 h | ~~The enrolment's challenge; the wrong-code error~~ **(Live)** measured, with the lock and the 10-minute challenge (§5.6) |
+| **C7 orgs, SSO, OAuth** ✅ | Organization selection; `sso_required` redirect; auth-methods error; `GET /login` allow-list; callback continuations; `WORKOS_LOGOUT=revoke` | C1 | Google button → callback → verify-email step; crafted `connection_id` → 404 (`tests/signin_orgs_sso.rs`) | 3 h | `organization_authentication_methods_required` (needs an organization policy); an SSO round trip (needs a browser). **(Live)** `sso_required` and organization selection measured |
+| **C8 Radar** ✅ | `signals_id` passthrough, `radar_auth_attempt_id` threading, email challenge step, `policy_denied` | C2, C4 | Fake Radar challenge round trip; blocked → generic error (`tests/signin_radar.rs`); C4's invitation through the TOTP step (`tests/signin_two_factor.rs`) | 1.5 h | All of Radar (a preview, §5.9). **(Live)** Not active on staging: needs WorkOS support |
 | **C9 docs + demo** ✅ | README section "Your own sign-in screens" (routes, library calls, props per step, settings, answers, coexistence, testing kit), the dashboard checklist (redirect, reset and invitation URLs, email types, sign-up toggle, Magic Auth, MFA, Radar via support), a demo page (plain HTML from one handler that switches on `step`, as the demo has no view engine), a CHANGELOG entry; `InvitationAccepted` on the AuthKit path | C2–C8 | Demo test runs password → verify → MFA against the fake (`examples/demo`); `tests/signin_authkit_invitations.rs` | 2.5 h | `InvitationAccepted` through hosted AuthKit (whether AuthKit accepts an invitation for another email) |
 
 **Totals.**
@@ -820,7 +834,7 @@ Milestone **"signin"**: target the v0.2 release next to webhooks. W6's reset mov
 | **The email setting is environment-wide** (`WORKOS_EMAILS` must match the dashboard; it also changes hosted emails) | README pairing table; the spike confirms what "off" does |
 | **The dashboard's reset and invitation URLs default to AuthKit's pages** | The README's dashboard checklist (C9) |
 | **A WorkOS outage = no sign-ins, and (Q15) logouts** | Q21 answered B. **(C1)** `WORKOS_REFRESH_OUTAGE=keep`: a refresh that fails with a `5xx`, a `429`, a timeout or a connection failure keeps the session and answers `503`; `invalid_grant` still logs out; default `logout` (PHP). A finished outage isn't reused by the single-flight refresher, so the next request retries instead of getting `503` for the 30-second reuse window. New sign-ins still need WorkOS |
-| **A TOTP factor is left behind by an abandoned enrolment** | Documented. WorkOS has no unverified-factor state to clean up |
+| **A TOTP factor is left behind by an abandoned enrolment** | Documented. **(Live)** WorkOS doesn't list or offer an unverified factor; the next sign-in enrols again |
 | **Radar for the API is a preview** | Radar steps tested only against the fake until access is granted |
 | **The SDK sends `null` for unset optionals; a doc inconsistency on `authenticationChallengeId`** | The spike sends real requests through the SDK; the fake accepts both |
 | **Enumeration at sign-up** | Throttle; documented (§11) |

@@ -208,14 +208,11 @@ fn field<'a>(body: Option<&'a Value>, key: &str) -> Option<&'a str> {
 
 fn weak_password() -> (StatusCode, Value) {
     (
-        StatusCode::UNPROCESSABLE_ENTITY,
+        StatusCode::BAD_REQUEST,
         json!({
             "code": "password_strength_error",
             "message": "Password does not meet strength requirements.",
-            "errors": [
-                { "code": "password_too_short", "message": "Password must be at least 10 characters." },
-                { "code": "password_too_weak", "message": "Password is too weak." },
-            ],
+            "errors": super::weak_password_rules(),
         }),
     )
 }

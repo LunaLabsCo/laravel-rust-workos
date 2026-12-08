@@ -405,6 +405,53 @@ async fn workos_locking_the_sign_in_forgets_it(app: Application) {
     locked.assert_session_missing(PENDING_KEY);
 }
 
+/// A challenge lasts 10 minutes, the pending sign-in 15 (live run): an expired enrolment
+/// challenge gets a new `challenge_factor` on the enrolled factor, and the same code signs in.
+#[laravel::test(app = create)]
+async fn an_enrolment_answered_after_its_challenge_expired_still_signs_in(app: Application) {
+    let fake = FakeWorkos::current().await;
+    let at = at_step(&app, ADA, Continue::TwoFactorEnrol).await;
+    let page = app.get(PAGE).with_cookies_from(&at).await;
+    let first = pending_of(&page)["challenge_id"].clone();
+    fake.expire_totp_challenges();
+
+    let right = code(&app, &page, CODE).await;
+    right.assert_redirect_to("/");
+    right.assert_authenticated();
+    assert_eq!(
+        challenges(&fake),
+        1,
+        "one new challenge, on the enrolled factor"
+    );
+    let grants = totp_grants(&fake);
+    assert_eq!(grants.len(), 2);
+    assert_eq!(grants[0]["authentication_challenge_id"], first);
+    assert_ne!(grants[1]["authentication_challenge_id"], first);
+    assert_eq!(grants[1]["code"], CODE);
+}
+
+/// The same on `mfa_challenge`; a wrong code on the new challenge is a wrong code, and the next
+/// try reuses that challenge.
+#[laravel::test(app = create)]
+async fn an_expired_challenge_is_replaced_once_and_kept(app: Application) {
+    let fake = FakeWorkos::current().await;
+    let at = at_step(&app, ADA, Continue::TwoFactor).await;
+    let wrong = code(&app, &at, "000000").await;
+    wrong.assert_redirect_back_with_errors(&["code"]);
+    fake.expire_totp_challenges();
+
+    let still_wrong = code(&app, &wrong, "000001").await;
+    still_wrong
+        .assert_redirect_back_with_errors(&["code"])
+        .assert_invalid_messages(&[("code", "The code is invalid or has expired.")]);
+    assert_eq!(challenges(&fake), 2, "the expired one was replaced");
+    assert_eq!(pending_of(&still_wrong)["failures"], 2);
+
+    let right = code(&app, &still_wrong, CODE).await;
+    right.assert_redirect_to("/");
+    assert_eq!(challenges(&fake), 2, "the new challenge was kept");
+}
+
 #[laravel::test(app = create)]
 async fn an_outage_keeps_the_challenge_for_the_next_try(app: Application) {
     let fake = FakeWorkos::current().await;

@@ -537,6 +537,24 @@ fn invalid_grant(status: StatusCode, description: &str) -> (StatusCode, Value) {
     )
 }
 
+/// The `errors[]` WorkOS answers a weak password with (live run, 2026-12-08), trailing space
+/// included.
+fn weak_password_rules() -> Value {
+    json!([
+        {
+            "code": "password_too_short",
+            "message": "The provided password does not meet the minimum length requirements. Please try a password with 10 or more characters.",
+            "minimum_length": 10,
+        },
+        {
+            "code": "password_too_weak",
+            "message": "The provided password is not strong enough. ",
+            "warning": "",
+            "suggestions": ["Add more words that are less common."],
+        },
+    ])
+}
+
 fn not_found(entity: &str) -> (StatusCode, Value) {
     (
         StatusCode::NOT_FOUND,

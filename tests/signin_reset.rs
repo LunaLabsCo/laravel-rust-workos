@@ -434,8 +434,8 @@ async fn a_weak_password_keeps_workos_s_messages(app: Application) {
         .assert_session_has(
             "errors",
             json!({ "default": { "password": [
-                "Password must be at least 10 characters.",
-                "Password is too weak.",
+                "The provided password does not meet the minimum length requirements. Please try a password with 10 or more characters.",
+                "The provided password is not strong enough.",
             ] } }),
         );
     // The token still works after a refused password.

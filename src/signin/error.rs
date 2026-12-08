@@ -232,7 +232,10 @@ impl SignInError {
                 let rules: Vec<String> = body
                     .errors
                     .iter()
-                    .filter_map(|e| e.message.clone())
+                    // WorkOS's messages can end in a space ("… not strong enough. ").
+                    .filter_map(|e| e.message.as_deref().map(str::trim))
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
                     .collect();
                 if rules.is_empty() {
                     Self::WeakPassword(vec![api.message.clone()])
