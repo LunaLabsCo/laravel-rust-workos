@@ -366,7 +366,7 @@ async fn accept_invite(valid: ValidRequest<AcceptInvite>) -> laravel::Result<Res
 
 ### Sign-up, magic codes and invitations
 
-- **Sign-up and magic codes are off by default.** Both are API-key calls (`create_user`, `magic_auth`), and WorkOS doesn't say the dashboard's "Sign up" setting stops them, so the crate offers neither unless you turn it on. A taken email is "The email has already been taken." (Breeze's `unique`: sign-up can't hide that an account exists). WorkOS's password policy decides strength: each failed rule is a `password` error with WorkOS's message. There are no local rules.
+- **Sign-up and magic codes are off by default.** Both are API-key calls (`create_user`, `magic_auth`), and WorkOS doesn't say the dashboard's "Sign up" setting stops them, so the crate offers neither unless you turn it on. **A magic code signs up:** while sign-up is allowed, `POST /magic-code` for an unknown email creates the WorkOS user when the code is sent, whether or not the code is ever entered. The code also proves the address, so an unverified user who enters one is verified and gets no `verify-email` step. A taken email is "The email has already been taken." (Breeze's `unique`: sign-up can't hide that an account exists). WorkOS's password policy decides strength: each failed rule is a `password` error with WorkOS's message. There are no local rules.
 - **WorkOS invitations** (`WORKOS_SIGNIN_INVITATIONS=true`): `POST /login`, `/register` and `/magic-code` take an `invitation_token`, which is checked first (pending, and for the email typed). WorkOS creates the invited user when it sends the invitation, so invitation sign-up sets that user's password; it never replaces a verified account's password (that's "email taken": sign in with the token instead). `GET /workos/login?invitation_token=` passes the token to AuthKit or the provider, and looks the invitation up for the event (six lookups a minute per IP; past that, or for a token that doesn't look up, the token still goes through, without the event). Either way, `signin::InvitationAccepted { invitation_id, organization_id, workos_id, user_id }` fires after `SignedIn` for the invited email, also when a step comes between. The membership's role reaches `Member::role()` through the token's claims.
 - **The invite page:** the dashboard's invitation URL opens it with `?invitation_token=`; `signin::invitation(token)` returns the email (to prefill) and the organization.
 - **App-vouched sign-up** (`signin::register(..).email_verified()`) is library-only: a route must never let a visitor claim an address unverified.
@@ -392,7 +392,7 @@ WorkOS Radar for the API is a preview (ask WorkOS support). Every call sends the
 | --- | --- |
 | Magic code | `MagicCodeCreated { email, code, expires_at, workos_id }` |
 | Password reset | `PasswordResetLinkCreated { email, token, url }` (`url` is your reset page with `?token=`) |
-| Email verification | none yet: keep WorkOS's verification email on |
+| Email verification | none: keep WorkOS's verification email on. A resend creates a new code that no API call returns, so the app couldn't mail it |
 | Radar code | none: WorkOS always sends it |
 
 The dashboard setting is per environment, so it changes hosted AuthKit's emails too, and the crate can't read it: if the two disagree, users get two emails or none.
@@ -434,7 +434,7 @@ The crate can't read or change these settings. For each environment (staging and
    - The **user invitation URL** is your invite page (it reads `?invitation_token=`), if you use WorkOS invitations. The default is AuthKit's.
    - The **sign-out redirect** is `WORKOS_LOGOUT_REDIRECT`, unless you use `WORKOS_LOGOUT=revoke`.
 2. **Authentication:** email and password on (otherwise `POST /login` answers "This sign-in method isn't available."). **Magic Auth** on if you set `WORKOS_SIGNIN_MAGIC_CODE=true`: while it's off, WorkOS refuses every code, but the form still answers "sent" (so it can't tell accounts apart), and the crate logs a warning.
-3. **The "Sign up" setting**, also under Authentication: WorkOS doesn't say whether turning it off stops `create_user` and magic auth for an unknown email, which are API-key calls. For an invite-only app, keep `WORKOS_SIGNIN_REGISTER` and `WORKOS_SIGNIN_MAGIC_CODE` off rather than rely on it.
+3. **The "Sign up" setting**, also under Authentication: while it's on, `create_user` and a magic code for an unknown email both create the user (measured). Whether turning it off stops these API-key calls isn't measured yet, so for an invite-only app keep `WORKOS_SIGNIN_REGISTER` and `WORKOS_SIGNIN_MAGIC_CODE` off rather than rely on it.
 4. **Multi-factor auth** (Authentication → Features → Multi-factor auth): when it's required, a user without a factor gets step `two-factor-enrol` and one with a factor gets `two-factor`. TOTP only.
 5. **Emails → Configuration:** per environment, and it must match `WORKOS_EMAILS` ([above](#who-sends-the-emails)). The language follows `WORKOS_LOCALE`.
 6. **Social providers** you list in `WORKOS_SIGNIN_PROVIDERS` must be set up under Authentication, and SSO connections under the organization.
@@ -446,7 +446,7 @@ Staging tip: an SSO connection on a domain answers `sso_required` for every emai
 
 The `testing` feature's `FakeWorkos` serves every grant and call above, with deterministic codes (`123456` unless you queue another with `next_code`):
 
-- **Users:** `FakeWorkos::user_with_password(profile(..), "secret")`; `profile(..).unverified()` gets the verify-email step first. An unknown email and a wrong password both get `invalid_credentials`, as on WorkOS.
+- **Users:** `FakeWorkos::user_with_password(profile(..), "secret")`; `profile(..).unverified()` gets the verify-email step first on a password sign-in; a magic code verifies the email instead. An unknown email and a wrong password both get `invalid_credentials`, as on WorkOS. A magic code for an unknown email creates the user, as WorkOS does while sign-up is allowed; queue a refusal with `reply_once` to test the other case.
 - **Steps:** `next_password_grant`, `next_code_exchange`, `next_email_verification` and `next_organization_selection` queue what the next grant answers instead of tokens, with `testing::Continue`: `VerifyEmail`, `TwoFactor`, `TwoFactorEnrol`, `Radar`, `PolicyDenied`, `SsoRequired(ids)`, `AuthMethods(..)` or `PendingExpired`. `organizations(workos_id, [..])` makes a user pick one. The TOTP grant takes `123456`.
 - **What the emails held:** `last_verification_code(email)`, `last_magic_code(email)`, `last_radar_code(email)`, `last_password_reset(email)` (`{token, url}`).
 - **Invitations:** `invite(email)` and `invite_to(email, org, role)` return a token and create the invited user, as WorkOS does; `invitation_accepted(token)`, `stale_invitations()`.
@@ -480,7 +480,7 @@ async fn verifies_the_email_then_asks_for_totp(app: Application) {
 
 ### Not measured against WorkOS yet
 
-These follow WorkOS's reference and are tested against the fake only, until a live run with the dashboard set up: the MFA round trips (an enrolment's own challenge on the TOTP grant, and the error for a wrong TOTP code), magic codes (Magic Auth was off), Radar (a preview), the "Sign up" setting against `create_user` and magic auth, invitations through the dashboard's invitation URL and through hosted AuthKit, and what WorkOS sends when an email type is off.
+A live run against WorkOS staging measured password sign-in, email verification, magic codes, sign-up, invitations, password reset, TOTP enrolment and challenges, organization selection and `sso_required` ([docs/research/live-signin.md](docs/research/live-signin.md)); `FakeWorkos` answers as staging did. Still tested against the fake only: the "Sign up" setting turned off, `organization_authentication_methods_required` (needs an organization policy), a full SSO round trip, Radar (a preview, not active without WorkOS support), invitations through hosted AuthKit, the emails themselves, and what WorkOS sends when an email type is off.
 
 ## Policies and handlers
 
