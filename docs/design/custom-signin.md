@@ -341,11 +341,12 @@ pub(crate) struct PendingState {
 - **Created** by any continuation error, from POST `/login`, `/register`, `/magic-code/verify`, `/organization` or the callback.
   - A new continuation replaces the old state: one pending sign-in per session.
   - **No `session.regenerate()` here.** It would rotate the CSRF token mid-flow, and a `fetch` client that read `<meta name="csrf-token">` would get a `419` on the code POST. Fixation protection comes from the final login's regenerate (as today). A fixated session at the pending step gains an attacker nothing without the one-time code.
-- **Expiry.** The state expires **15 minutes** after `created_at`. **(C0)** WorkOS doesn't state the pending token's lifetime; the spike found it still working after 11 minutes, and verification codes and reset tokens last 15. A shorter limit would end sign-ins WorkOS still accepts. A magic code (10 minutes, per the docs) just fails at WorkOS with `invalid_one_time_code` once it's stale.
+- **Expiry.** The state expires **15 minutes** after `created_at`. **(C0)** WorkOS doesn't state the pending token's lifetime; the spike found it still working after 11 minutes, and verification codes and reset tokens last 15. A shorter limit would end sign-ins WorkOS still accepts. A magic code (10 minutes, per the docs; **(Live)** measured 600 s, and a TOTP challenge also lasts 600 s, §5.6) just fails at WorkOS with `invalid_one_time_code` once it's stale.
   - The framework has no per-value session TTL, so every read checks the age, and an expired state is forgotten.
   - WorkOS's `invalid_pending_authentication_token` has the same effect: forget the state, then redirect to the login page with `email => "Your sign-in expired. Please start again."`.
 - **Resumed** only by the step's own route, which checks that `step` matches (otherwise `409`, JSON, or a redirect to the right page).
 - **Counting failures.** Each wrong code increments `failures`. At 3, or on WorkOS's `one_time_code_too_many_attempts`, the state is forgotten. **(C0)** 3, not 5: WorkOS itself refuses the pending sign-in after 3 wrong codes. WorkOS also limits `authenticate` to 10 per minute per email or challenge.
+  - **(Live)** WorkOS's lock is per code or challenge, not per pending sign-in: the 4th wrong code answers `one_time_code_too_many_attempts`, and a resend, a new magic code or a new TOTP challenge starts over. The crate's own count of 3 per pending state stays, so it ends the sign-in before WorkOS locks; a verification resend resets both, matching WorkOS. No `429` came after 40 wrong passwords (`docs/research/live-signin.md`).
 - **Removed** by `pull` *before* `SessionLogin::sign_in` on success. The login regenerates the session after that, as today. It is also removed by `DELETE /pending`, by logout (which invalidates the session), and by a new sign-in attempt.
 - **Sealed mode** (v0.3) stores the same struct in a sealed `wos-pending` cookie, which is the plan's existing name for the login state (PLAN §1.5). Nothing else changes.
 
@@ -448,6 +449,7 @@ Every grant call passes `ip_address = request.ip()` (honours `TRUSTED_PROXIES`) 
   4. Always answer "We sent a code to your email." **Enumeration-safe:** a WorkOS refusal for an unknown email, with sign-up off, gives the same answer.
 - **Off unless `WORKOS_SIGNIN_MAGIC_CODE=true`.** The docs say magic auth signs users up too, so it falls under the same rule as `register`. The spike checks whether an unknown email is refused when the sign-up toggle is off. If it isn't, the crate documents that magic codes imply sign-up.
 - **`POST /magic-code/verify`:** `authenticate_with_magic_auth { email (from pending), code }`.
+  - **(Live)** The emailed code proves the address: an unverified user's magic grant verifies the email and goes straight on (to MFA on staging), with no `verify-email` step. An email without a WorkOS user answers `404 entity_not_found`.
 - **(C3) As built:**
   - The throttle keys are `workos:magic:{email}` (1 a minute) and `workos:magic-ip:{ip}` (6 a minute); both give a field error on `email`.
   - "Enumeration-safe" means **every WorkOS `4xx` except `401` and `429` answers "sent"**, with a `MagicCode` pending state stored all the same and a warning logged. What WorkOS answers for an unknown email with sign-up off isn't measured (Magic Auth was off on staging), so the route doesn't depend on the code. A `429` is the throttle message; a `401` (bad API key) and a `5xx` keep the crate's status. The cost: with Magic Auth turned off in the dashboard, every visitor is told a code was sent, and the log says why not.
@@ -457,7 +459,7 @@ Every grant call passes `ip_address = request.ip()` (honours `TRUSTED_PROXIES`) 
 
 ### 5.4 Email verification
 
-- **Entered** from `email_verification_required`, after password sign-in, sign-up, a magic code or OAuth.
+- **Entered** from `email_verification_required`, after password sign-in, sign-up, a magic code or OAuth. **(Live)** Not after a magic code: it verifies the email itself (§5.3).
   - When WorkOS sends emails (the default), WorkOS has already sent the code.
   - When the app sends them (§7), the crate calls `get_email_verification(email_verification_id)` and dispatches `EmailVerificationCodeCreated { email, code, expires_at }` for the app's mailer.
 - **Code:** `authenticate_with_email_verification { code, pending_authentication_token }`.

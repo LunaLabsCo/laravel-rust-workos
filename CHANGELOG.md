@@ -57,7 +57,9 @@ All notable changes to this crate are documented here. The format follows [Keep 
   - `FakeWorkos` now answers like WorkOS:
     - weak passwords are `400`, with `password_reset_error` on a reset;
     - TOTP challenges lock per challenge, and expire (`expire_totp_challenges`);
-    - codes fail with WorkOS's messages.
+    - codes fail with WorkOS's messages;
+    - a magic code for an unknown email creates the user, and a magic grant verifies the email;
+    - a verification resend creates a new verification ID and lifts the lock.
 
 - `tests/db_store.rs`'s `another_store_does_not_get_the_users_migration` used sqlite whatever `DB_URL` said, which failed the Postgres and MySQL CI rows.
 

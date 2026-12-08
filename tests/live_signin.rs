@@ -140,6 +140,13 @@ fn scrub_str(s: &str) -> String {
         s.truncate(at + "/by_token/".len());
         s.push_str("<scrubbed>");
     }
+    // WorkOS echoes a reset token in its message: "Password reset token '…' not found."
+    if let Some(at) = s.find("token '") {
+        let start = at + "token '".len();
+        if let Some(len) = s[start..].find('\'') {
+            s.replace_range(start..start + len, "<scrubbed>");
+        }
+    }
     s
 }
 

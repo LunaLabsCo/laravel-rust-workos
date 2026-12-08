@@ -9,11 +9,13 @@ use laravel::config::Env;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::{MakesHttpRequests, TestResponse};
 use laravel_workos::WithWorkos;
-use laravel_workos::events::SignedIn;
+use laravel_workos::events::{SignedIn, UserRegistered};
 use laravel_workos::session::{SESSION_KEY, TokenSet};
 use laravel_workos::signin::{MagicCodeCreated, PENDING_KEY, PENDING_TTL, Step};
 use laravel_workos::store::{MemoryStore, WorkosUser};
-use laravel_workos::testing::{FakeWorkos, PendingBuilder, TestWorkos, profile};
+use laravel_workos::testing::{
+    FakeWorkos, PendingBuilder, TestWorkos, profile, sign_in_with_password,
+};
 use serde_json::{Value, json};
 
 const CLIENT: &str = "client_test";
@@ -45,7 +47,7 @@ fn builder(vars: &[(&str, &str)]) -> ApplicationBuilder {
     // Ada is verified; Grace hasn't verified her email yet.
     let fake = FakeWorkos::new(CLIENT)
         .user(profile("user_ada", ADA))
-        .user(profile("user_grace", GRACE).unverified());
+        .user_with_password(profile("user_grace", GRACE).unverified(), "secret");
     let builder = Application::configure()
         .replace_env(env)
         .with_workos::<MemoryStore>()
@@ -118,9 +120,44 @@ async fn grace_verifying() -> PendingBuilder {
 // ---------------------------------------------------------------------------------------------
 
 #[laravel::test(app = create)]
-async fn an_unverified_user_signs_in_with_a_magic_code_then_the_verification_code(
-    app: Application,
-) {
+async fn an_unverified_user_signs_in_with_a_password_then_the_verification_code(app: Application) {
+    let events = laravel::event::fake();
+    let fake = FakeWorkos::current().await;
+
+    // 1. The password is right, but WorkOS asks Grace to verify her email first.
+    let verify = sign_in_with_password(&app, GRACE, "secret").await;
+    verify.assert_redirect_to("/sign-in/verify");
+    let pending = pending_of(&verify);
+    assert_eq!(pending["step"], "verify-email");
+    assert_eq!(pending["email"], GRACE);
+    assert!(pending["email_verification_id"].as_str().is_some());
+    verify.assert_guest();
+
+    // 2. Enter the verification code: signed in.
+    let code = fake.last_verification_code(GRACE).unwrap();
+    let signed_in = app
+        .post("/workos/email/verify")
+        .with_cookies_from(&verify)
+        .form([("code", code.as_str())])
+        .await;
+    signed_in.assert_redirect_to("/");
+    signed_in.assert_session_missing(PENDING_KEY);
+    signed_in.assert_session_where::<TokenSet>(SESSION_KEY, |tokens| {
+        tokens.refresh_token.expose().starts_with("refresh_fake_")
+    });
+    signed_in.assert_authenticated_as(&user("user_grace", GRACE));
+    assert_eq!(events.dispatched::<SignedIn>().len(), 1);
+
+    app.get("/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok();
+}
+
+/// The emailed magic code proves the address: WorkOS verifies an unverified user and signs them
+/// in, with no verification step (live run, `docs/research/live-signin.md`).
+#[laravel::test(app = create)]
+async fn an_unverified_user_signs_in_with_a_magic_code_which_verifies_the_email(app: Application) {
     let events = laravel::event::fake();
     let fake = FakeWorkos::current().await;
 
@@ -144,41 +181,20 @@ async fn an_unverified_user_signs_in_with_a_magic_code_then_the_verification_cod
     assert_eq!(body["email"], GRACE);
     assert_eq!(body["ip_address"], "127.0.0.1");
 
-    // 2. Enter it: WorkOS asks Grace to verify her email first.
+    // 2. Enter it: signed in, verified, and no verification code was sent.
     let code = fake.last_magic_code(GRACE).unwrap();
-    let verify = app
+    let signed_in = app
         .post("/workos/magic-code/verify")
         .with_cookies_from(&sent)
         .form([("code", code.as_str())])
         .await;
-    verify.assert_redirect_to("/sign-in/verify");
-    let pending = pending_of(&verify);
-    assert_eq!(pending["step"], "verify-email");
-    assert_eq!(pending["email"], GRACE);
-    assert!(pending["email_verification_id"].as_str().is_some());
-    verify.assert_guest();
-
-    // 3. Enter the verification code: signed in.
-    let code = fake.last_verification_code(GRACE).unwrap();
-    let signed_in = app
-        .post("/workos/email/verify")
-        .with_cookies_from(&verify)
-        .form([("code", code.as_str())])
-        .await;
     signed_in.assert_redirect_to("/");
     signed_in.assert_session_missing(PENDING_KEY);
-    signed_in.assert_session_where::<TokenSet>(SESSION_KEY, |tokens| {
-        tokens.refresh_token.expose().starts_with("refresh_fake_")
-    });
     signed_in.assert_authenticated_as(&user("user_grace", GRACE));
+    assert!(fake.last_verification_code(GRACE).is_none());
     assert_eq!(events.dispatched::<SignedIn>().len(), 1);
     // WorkOS sent its own emails: no event for the app.
     assert!(events.dispatched::<MagicCodeCreated>().is_empty());
-
-    app.get("/dashboard")
-        .with_cookies_from(&signed_in)
-        .await
-        .assert_ok();
 }
 
 #[laravel::test(app = create)]
@@ -221,11 +237,23 @@ async fn the_json_answers(app: Application) {
     assert!(body.get("token").is_none() && !sent.text().contains("pending"));
 
     let code = fake.last_magic_code(GRACE).unwrap();
-    let verify = app
+    let signed_in = app
         .post("/workos/magic-code/verify")
         .header("accept", "application/json")
         .with_cookies_from(&sent)
         .json(json!({ "code": code }))
+        .await;
+    signed_in
+        .assert_ok()
+        .assert_json(json!({ "next": null, "redirect": "/" }));
+    signed_in.assert_authenticated_as(&user("user_grace", GRACE));
+}
+
+#[laravel::test(app = create)]
+async fn the_email_verification_json_answers(app: Application) {
+    let fake = FakeWorkos::current().await;
+    let verify = sign_in_with_password(&app, GRACE, "secret")
+        .header("accept", "application/json")
         .await;
     verify.assert_ok();
     assert_eq!(verify.json()["next"], "verify-email");
@@ -572,11 +600,17 @@ async fn an_unknown_email_answers_sent_like_a_known_one(app: Application) {
     let fake = FakeWorkos::current().await;
 
     let known = app.post("/workos/magic-code").form([("email", ADA)]).await;
+    // WorkOS refuses the unknown one (with sign-up off, say)...
+    fake.reply_once(
+        Method::POST,
+        MAGIC_AUTH,
+        404,
+        json!({ "code": "entity_not_found", "message": "User not found." }),
+    );
     let unknown = app
         .post("/workos/magic-code")
         .form([("email", "nobody@example.net")])
         .await;
-    // WorkOS refused the unknown one (the fake answers 404)...
     assert_eq!(fake.count(Method::POST, MAGIC_AUTH), 2);
     assert!(fake.last_magic_code("nobody@example.net").is_none());
     // ...and the answers are the same.
@@ -605,6 +639,31 @@ async fn an_unknown_email_answers_sent_like_a_known_one(app: Application) {
         .await;
     json.assert_ok();
     assert_eq!(json.json()["next"], "magic-code");
+}
+
+/// With sign-up allowed (the live run), WorkOS creates the user as it sends the code, and the
+/// code signs the new user up, verified.
+#[laravel::test(app = create)]
+async fn an_unknown_email_signs_up_while_workos_allows_it(app: Application) {
+    let events = laravel::event::fake();
+    let fake = FakeWorkos::current().await;
+    let sent = app
+        .post("/workos/magic-code")
+        .form([("email", "newcomer@example.net")])
+        .await;
+    sent.assert_redirect_to("/sign-in");
+    let code = fake
+        .last_magic_code("newcomer@example.net")
+        .expect("a code");
+    let signed_in = app
+        .post("/workos/magic-code/verify")
+        .from("/sign-in")
+        .with_cookies_from(&sent)
+        .form([("code", code.as_str())])
+        .await;
+    signed_in.assert_redirect_to("/");
+    signed_in.assert_authenticated();
+    assert_eq!(events.dispatched::<UserRegistered>().len(), 1);
 }
 
 #[laravel::test(app = create)]

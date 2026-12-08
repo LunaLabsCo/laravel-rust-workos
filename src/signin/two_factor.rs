@@ -11,6 +11,9 @@
 //!   posted. A TOTP challenge shows nothing, so reading the page creates nothing.
 //!
 //! So reloading the page or posting a wrong code never creates a second factor or challenge.
+//! The one exception is time: a challenge lasts 10 minutes and the pending sign-in 15, so a code
+//! posted after its challenge expired (`one_time_code_expired`) gets one new challenge on the
+//! same factor, which the sign-in then keeps (live run, `docs/research/live-signin.md`).
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -41,7 +44,8 @@ use crate::error::Error;
 ///   [`SignInError::PendingExpired`].
 ///
 /// The first code creates the challenge (`challenge_factor`), or, on an enrolment nobody has
-/// shown yet, the factor and its challenge; later codes reuse it.
+/// shown yet, the factor and its challenge; later codes reuse it. If that challenge's 10 minutes
+/// are over, the same code is tried once more on a new challenge, which replaces it.
 pub fn two_factor(request: Request, code: impl Into<String>) -> TwoFactorSignIn {
     TwoFactorSignIn {
         request,

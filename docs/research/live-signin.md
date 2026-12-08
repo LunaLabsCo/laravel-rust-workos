@@ -45,6 +45,11 @@ WORKOS_LIVE_API_KEY=… WORKOS_LIVE_CLIENT_ID=… WORKOS_LIVE_RUN=r2 \
    - `signin::two_factor` now answers `one_time_code_expired` with a new `challenge_factor` on the factor (measured: it works on a just-enrolled factor too) and sends the same code once more, then answers as usual.
    - The fake's challenges now expire (`FakeWorkos::expire_totp_challenges`), and its wrong-code lock counts per challenge, as WorkOS does.
 6. **The fake's TOTP and code messages** are now WorkOS's ("Invalid one-time code", "One-time code for '…' has had too many failed attempts.", "… has expired.").
+7. **`FakeWorkos`'s emailed codes now follow staging** (C3); no crate code changed:
+   - `magic_auth` for an unknown email creates the user, unverified, and the magic grant answers `404 entity_not_found` for an email it has no user for.
+   - The magic grant verifies an unverified user and signs in: no verify-email step.
+   - A verification resend creates a new verification ID, its code the newest one, and lifts the wrong-code lock.
+   - Wrong, locked and used codes fail with WorkOS's messages, on the verification, magic and Radar grants alike.
 
 ## C2: password sign-in
 
