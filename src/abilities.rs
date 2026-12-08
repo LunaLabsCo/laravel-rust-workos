@@ -7,6 +7,12 @@
 //!
 //! auth.authorize(has_permission::<User>, "projects:update").await?;
 //! ```
+//!
+//! These are plain generic functions, not a `#[policy]`: the framework rejects generic policies.
+//!
+//! Put routes that authorize against `Member<U>` behind `Authenticate`. For a guest there is no
+//! member to check, and `request.authorize::<Member<U>, _, _>(..)` is a server error (no guard
+//! serves `Member<U>`), not a 403.
 
 use crate::member::Member;
 

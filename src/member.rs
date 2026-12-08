@@ -67,7 +67,7 @@ impl<U> Member<U> {
 
     /// Whether the active organization is `org`.
     pub fn in_org(&self, org: &str) -> bool {
-        todo!("U8a: organization() == Some({org:?})")
+        self.organization() == Some(org)
     }
 
     /// The role in the active organization.
@@ -82,7 +82,7 @@ impl<U> Member<U> {
 
     /// Whether `role` is the user's role or one of their roles.
     pub fn has_role(&self, role: &str) -> bool {
-        todo!("U8a: role == {role:?} || roles.contains({role:?})")
+        self.role() == Some(role) || self.roles().iter().any(|r| r == role)
     }
 
     /// The permission slugs.
@@ -93,7 +93,7 @@ impl<U> Member<U> {
     /// Whether the user has `permission` in the active organization. Always `false` without an
     /// organization.
     pub fn can_do(&self, permission: &str) -> bool {
-        todo!("U8a: organization().is_some() && permissions.contains({permission:?})")
+        self.organization().is_some() && self.permissions().iter().any(|p| p == permission)
     }
 
     /// The WorkOS session ID.
@@ -154,7 +154,7 @@ pub async fn current_member<U: Authenticatable>(
 impl<U: Authenticatable, S: Send + Sync> FromRequestParts<S> for Member<U> {
     type Rejection = laravel::Error;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         current_member(parts)
             .await?
             .ok_or_else(laravel_http::auth::unauthenticated)
@@ -167,8 +167,61 @@ impl<U: Authenticatable, S: Send + Sync> OptionalFromRequestParts<S> for Member<
 
     async fn from_request_parts(
         parts: &mut Parts,
-        state: &S,
+        _state: &S,
     ) -> Result<Option<Self>, Self::Rejection> {
         current_member(parts).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(org: Option<&str>, role: Option<&str>, roles: &[&str], perms: &[&str]) -> Member<()> {
+        let mut claims = Claims::new("user_01", "session_01", 0);
+        claims.org_id = org.map(Into::into);
+        claims.role = role.map(Into::into);
+        claims.roles = roles.iter().map(|r| (*r).to_owned()).collect();
+        claims.permissions = perms.iter().map(|p| (*p).to_owned()).collect();
+        Member::new((), claims)
+    }
+
+    #[test]
+    fn in_org_matches_only_the_active_organization() {
+        let m = member(Some("org_01"), None, &[], &[]);
+        assert!(m.in_org("org_01"));
+        assert!(!m.in_org("org_02"));
+        assert!(!member(None, None, &[], &[]).in_org("org_01"));
+    }
+
+    #[test]
+    fn has_role_checks_role_and_roles() {
+        let m = member(Some("org_01"), Some("admin"), &["billing", "support"], &[]);
+        assert!(m.has_role("admin"));
+        assert!(m.has_role("billing"));
+        assert!(m.has_role("support"));
+        assert!(!m.has_role("owner"));
+        assert!(!member(None, None, &[], &[]).has_role("admin"));
+    }
+
+    #[test]
+    fn can_do_needs_the_permission_and_an_organization() {
+        let m = member(Some("org_01"), None, &[], &["projects:update"]);
+        assert!(m.can_do("projects:update"));
+        assert!(!m.can_do("projects:delete"));
+        // Q6: without an organization, no permission holds.
+        assert!(!member(None, None, &[], &["projects:update"]).can_do("projects:update"));
+    }
+
+    #[test]
+    fn accessors_read_the_claims() {
+        let m = member(Some("org_01"), Some("member"), &["member"], &["a"]);
+        assert_eq!(m.organization(), Some("org_01"));
+        assert_eq!(m.role(), Some("member"));
+        assert_eq!(m.roles(), ["member"]);
+        assert_eq!(m.permissions(), ["a"]);
+        assert_eq!(m.workos_id(), "user_01");
+        assert_eq!(m.session_id(), "session_01");
+        assert!(m.impersonator().is_none());
     }
 }
