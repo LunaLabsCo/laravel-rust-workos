@@ -28,6 +28,8 @@ use crate::config::WorkosConfig;
 // W6 (v0.2): not implemented, not routed and not public in 0.1.
 mod account;
 mod callback;
+#[cfg(feature = "session-laravel")]
+mod complete;
 mod login;
 mod logout;
 
@@ -60,7 +62,7 @@ pub fn register(routing: &mut Routing, config: &WorkosConfig) {
 }
 
 /// The `workos` config section, or the defaults when no provider set it.
-fn config() -> WorkosConfig {
+pub(crate) fn config() -> WorkosConfig {
     laravel::config()
         .get::<WorkosConfig>()
         .cloned()

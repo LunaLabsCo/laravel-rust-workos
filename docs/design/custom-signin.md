@@ -1,6 +1,6 @@
 # Design: your own sign-in screens, with WorkOS behind them
 
-Status: **proposal, not implemented.** Date: 2026-12-08. Nothing in this document is built yet.
+Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`) and C1 (the core: `src/signin/`, the outage option). Where C0's measurements or C1's build changed the design, the text says so with **(C0)** or **(C1)**.
 
 Today the crate does only hosted AuthKit: `GET /workos/login` redirects to WorkOS, and `GET /workos/callback` comes back with a code. This design adds a second way in. The app renders its own sign-in, sign-up, reset and code screens. The crate turns what those screens post into WorkOS User Management API calls, keeps the multi-step state, and signs the user in through the same `SessionLogin` path the callback uses.
 
@@ -337,6 +337,9 @@ async fn login_page(pending: Option<PendingSignIn>, request: Request) -> laravel
 ```
 
 - `step` is `null` when nothing is pending.
+- **(C1)** `Option<PendingSignIn>` is `None` when nothing is pending or it expired (an expired state is forgotten on read). The required `PendingSignIn` redirects to the login page instead.
+- **(C1)** `methods.providers` lists the whole allow-list, `authkit` included; the page decides which buttons to draw.
+- **(C1)** The login-page default comes from `WORKOS_SIGNIN_LOGIN_PAGE`, else `/login`. Reading the app's `#[auth::page(..)]` marks for the defaults (§3.2) lands with the routes in C2.
 - `totp` is present only for `two-factor-enrol`. It is created on the first read (§5.6) and is never flashed or logged.
 - `auth_methods` carries the flashed `organization_authentication_methods_required` payload.
 
@@ -482,7 +485,9 @@ This table maps WorkOS codes on **user-driven** routes. It deliberately differs 
 Implementation:
 - A `SignInError` enum in `signin/error.rs` is built from `&workos::Error` **before** any `From<workos::Error> for crate::Error`. It parses `api.raw_body` into the crate's own `Continuation` structs, and implements `Into<laravel::Error>` via `InvalidInput`.
 - The public `crate::Error` does not change. The callback calls `Continuation::from_workos(&error)` first, and only then `Error::from_code_exchange`.
-- Messages are English Laravel defaults, overridable with `signin::messages(…)` in `with_services`. Ludus needs Portuguese, and Laravel Rust 0.2's docs describe no translation layer.
+- Messages are English Laravel defaults, overridable in config: `config.section_mut::<WorkosConfig>().signin.messages.failed = "…"` in `with_config`. Ludus needs Portuguese, and Laravel Rust 0.2's docs describe no translation layer. **(C1)** Config, not a `signin::messages(…)` service: `From<SignInError> for laravel::Error` is synchronous and can read config, but not resolve a container service.
+- **(C1)** Some codes mean different things on different calls (a `404` is an unknown email on sign-in but a dead token on a reset; `invalid_grant` is a bad code on a step but a bad token on a reset), so the mapping takes the call's kind (`Action`: sign-in, code step, register, send, reset, organization).
+- **(C1)** `SignInError` deliberately isn't a `std::error::Error`: the framework's blanket `From<E: Error>` would turn it into a `500` on `?`. Its own `From<SignInError> for laravel::Error` keeps the field errors.
 
 ---
 
@@ -633,7 +638,7 @@ Ludus is a single tenant. There are no organizations: roles come from records (`
   - no one can sign in during an outage;
   - under Q15 (PHP behaviour), users already signed in are **logged out** at their next refresh, about every 5 minutes.
 
-  See question Q21.
+  See question Q21, answered B: `WORKOS_REFRESH_OUTAGE=keep` (built in C1) keeps signed-in users through a refresh outage.
 
 ### 10.5 What ludus would write (or keep) after the switch
 
@@ -716,7 +721,7 @@ Milestone **"signin"**: target the v0.2 release next to webhooks. W6's reset mov
 | **`create_user` and magic auth may bypass the dashboard's sign-up toggle** | Both off by default; the spike checks; the README warns |
 | **The email setting is environment-wide** (`WORKOS_EMAILS` must match the dashboard; it also changes hosted emails) | README pairing table; the spike confirms what "off" does |
 | **The dashboard's reset and invitation URLs default to AuthKit's pages** | README checklist; C9's demo sets them |
-| **A WorkOS outage = no sign-ins, and (Q15) logouts** | Question Q21. The crate can offer an opt-in "keep the session through a refresh outage" mode if the user wants it |
+| **A WorkOS outage = no sign-ins, and (Q15) logouts** | Q21 answered B. **(C1)** `WORKOS_REFRESH_OUTAGE=keep`: a refresh that fails with a `5xx`, a `429`, a timeout or a connection failure keeps the session and answers `503`; `invalid_grant` still logs out; default `logout` (PHP). A finished outage isn't reused by the single-flight refresher, so the next request retries instead of getting `503` for the 30-second reuse window. New sign-ins still need WorkOS |
 | **A TOTP factor is left behind by an abandoned enrolment** | Documented. WorkOS has no unverified-factor state to clean up |
 | **Radar for the API is a preview** | Radar steps tested only against the fake until access is granted |
 | **The SDK sends `null` for unset optionals; a doc inconsistency on `authenticationChallengeId`** | The spike sends real requests through the SDK; the fake accepts both |

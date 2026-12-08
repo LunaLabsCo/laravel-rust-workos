@@ -193,6 +193,7 @@ Every setting is read from the environment. You can also change the `WorkosConfi
 | `WORKOS_HOME` | `/` | Where the callback lands when there is no intended or previous page |
 | `WORKOS_LOGOUT_REDIRECT` | none (WorkOS's dashboard default) | The `return_to` for WorkOS's logout URL |
 | `WORKOS_USER_CACHE_TTL` | `300` | Seconds `WorkosApiStore` caches a user |
+| `WORKOS_REFRESH_OUTAGE` | `logout` | `keep`: a WorkOS outage during a refresh answers `503` and keeps the session ([below](#sessions-refresh-and-logout)) |
 | `WORKOS_WEBHOOK_SECRET` | none | `webhooks` (v0.2): read and validated, unused in 0.1 |
 | `WORKOS_WEBHOOK_PATH` | `/webhooks/workos` | `webhooks` (v0.2): read and validated, unused in 0.1 |
 | `WORKOS_SYNC_DELETE` | `false` | `webhooks` (v0.2): read, unused in 0.1 |
@@ -270,7 +271,9 @@ The WorkOS access and refresh tokens live in the Laravel session (about 2 KB). O
 2. If verification fails for any reason a refresh could fix, it refreshes once. That covers an expired token, a bad signature, an unknown key, and a JWKS outage. Concurrent requests that present the same refresh token share one WorkOS call, so token rotation never logs a user out. This is per process; see [below](#several-servers).
 3. It inserts the `Member<U>`.
 
-**A failed refresh logs the user out. This includes a WorkOS outage** (PHP behaviour). The middleware logs the user out, dispatches `SessionInvalidated`, and redirects to `/`. A request that expects JSON gets a `401` instead. Tokens that a refresh can't fix (an impersonator mismatch, an agent or widget token) log out directly, without a refresh.
+**A failed refresh logs the user out. By default this includes a WorkOS outage** (PHP behaviour). The middleware logs the user out, dispatches `SessionInvalidated`, and redirects to `/`. A request that expects JSON gets a `401` instead. Tokens that a refresh can't fix (an impersonator mismatch, an agent or widget token) log out directly, without a refresh.
+
+**`WORKOS_REFRESH_OUTAGE=keep`** changes the outage case only. When the refresh fails because WorkOS is down (it answers `5xx` or `429`, times out, or can't be reached), the middleware keeps the session and its tokens and answers `503` for that request; the next request tries the refresh again. A refresh token WorkOS rejects (`invalid_grant`) still logs out. Use it when signed-in users shouldn't lose their session to a WorkOS outage; new sign-ins still need WorkOS.
 
 > **`SESSION_DRIVER=cookie`:** the cookie driver puts the whole session, tokens included, in one cookie, which gets close to the browser's 4 KB limit. The provider logs a warning at boot. Use the file, database or redis session driver.
 
@@ -359,6 +362,7 @@ Your app's existing tests don't need `WORKOS_*` values or the fake: guests and p
 | `store-db` | `DbStore` + its migration; needs a driver | no |
 | `sqlite` / `postgres` / `mysql` | The matching Laravel Rust database driver | no |
 | `testing` | The test kit (enables `store-memory`) | no |
+| `signin` | Your own sign-in screens over WorkOS User Management (enables `session-laravel`). **0.2 work in progress:** the core only (`PendingSignIn`, `signin::props`, `SignInError`, `WORKOS_SIGNIN_*` config); no routes yet. Design: `docs/design/custom-signin.md` | no |
 | `session-sealed` | Tokens in a sealed cookie; `with_workos_sealed()` | no (**v0.3, not implemented**) |
 | `store-model` | `ModelStore<M>` over your own model; needs a driver | no |
 | `webhooks` | `POST /webhooks/workos`, user sync, typed events, Events API poller | no (**v0.2, not implemented**) |

@@ -41,6 +41,7 @@
 //! | `store-model` | `ModelStore<M>` over the app's own model; needs a driver feature | no |
 //! | `sqlite` / `postgres` / `mysql` | the matching `laravel-rust/database-*` driver | no |
 //! | `testing` | token minting, a fake WorkOS, acting helpers | no |
+//! | `signin` | your own sign-in screens over WorkOS User Management; implies `session-laravel` (**0.2 work in progress**: the core only, no routes yet) | no |
 //! | `session-sealed` | tokens in a sealed cookie, `with_workos_sealed()` (**v0.3, not implemented**) | no |
 //! | `webhooks` | the webhook route, store sync, typed events, the poller (**v0.2, not implemented**) | no |
 //!
@@ -81,6 +82,9 @@ pub mod provider;
 pub mod refresh;
 pub mod routes;
 pub mod session;
+#[cfg(feature = "signin")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+pub mod signin;
 pub mod store;
 #[cfg(feature = "testing")]
 #[cfg_attr(docsrs, doc(cfg(feature = "testing")))]

@@ -43,6 +43,9 @@ use std::time::Duration;
 use laravel::config::Env;
 
 use crate::error::ConfigError;
+#[cfg(feature = "signin")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+pub use crate::signin::config::{Emails, Messages, Pages, SigninConfig};
 
 /// The default WorkOS API base URL (PHP: `services.workos.base_url`).
 pub const DEFAULT_BASE_URL: &str = "https://api.workos.com";
@@ -88,6 +91,10 @@ pub struct WorkosConfig {
     pub webhooks: WebhooksConfig,
     /// The sealed cookie (`session-sealed` feature).
     pub cookie: CookieConfig,
+    /// Your own sign-in screens (`signin` feature): see [`SigninConfig`].
+    #[cfg(feature = "signin")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+    pub signin: SigninConfig,
     /// Env values that didn't parse, reported by [`validate`](Self::validate).
     invalid: Vec<ConfigError>,
 }
@@ -197,6 +204,8 @@ impl Default for WorkosConfig {
             user_cache_ttl: Duration::from_secs(300),
             refresh_outage: RefreshOutage::Logout,
             webhooks: WebhooksConfig::default(),
+            #[cfg(feature = "signin")]
+            signin: SigninConfig::default(),
             invalid: Vec::new(),
             cookie: CookieConfig::default(),
         }
@@ -303,6 +312,10 @@ impl WorkosConfig {
         if let Some(v) = get("WORKOS_COOKIE_NAME") {
             config.cookie.name = v;
         }
+        #[cfg(feature = "signin")]
+        {
+            config.signin = SigninConfig::read(&get, &flag, &mut config.invalid);
+        }
 
         config
     }
@@ -334,6 +347,8 @@ impl WorkosConfig {
                 reason: "must be a non-empty cookie name (letters, digits, `-`, `_`, `.`)".into(),
             });
         }
+        #[cfg(feature = "signin")]
+        self.signin.validate()?;
         Ok(())
     }
 
@@ -376,6 +391,13 @@ impl WorkosConfig {
             .ok_or(ConfigError::Missing("WORKOS_WEBHOOK_SECRET"))
     }
 
+    /// The sign-in routes' prefix: `WORKOS_SIGNIN_PREFIX`, else `WORKOS_PREFIX`.
+    #[cfg(feature = "signin")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+    pub fn signin_prefix(&self) -> &str {
+        self.signin.prefix.as_deref().unwrap_or(&self.routes.prefix)
+    }
+
     /// The full path of a route under our prefix, such as `path("/login")` → `/workos/login`.
     pub fn path(&self, route: &str) -> String {
         let prefix = self.routes.prefix.trim_end_matches('/');
@@ -385,7 +407,8 @@ impl WorkosConfig {
 
 impl fmt::Debug for WorkosConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WorkosConfig")
+        let mut debug = f.debug_struct("WorkosConfig");
+        debug
             .field("client_id", &self.client_id)
             .field(
                 "api_key",
@@ -399,8 +422,10 @@ impl fmt::Debug for WorkosConfig {
             .field("user_cache_ttl", &self.user_cache_ttl)
             .field("refresh_outage", &self.refresh_outage)
             .field("webhooks", &self.webhooks)
-            .field("cookie", &self.cookie)
-            .finish()
+            .field("cookie", &self.cookie);
+        #[cfg(feature = "signin")]
+        debug.field("signin", &self.signin);
+        debug.finish()
     }
 }
 
@@ -448,7 +473,7 @@ fn parse_bool(value: &str) -> Option<bool> {
 }
 
 /// `workos/` → `/workos`; `/` stays `/`.
-fn normalize_prefix(value: &str) -> String {
+pub(crate) fn normalize_prefix(value: &str) -> String {
     let trimmed = value.trim_matches('/');
     if trimmed.is_empty() {
         "/".to_owned()
@@ -457,7 +482,7 @@ fn normalize_prefix(value: &str) -> String {
     }
 }
 
-fn check_absolute_url(key: &'static str, value: &str) -> Result<(), ConfigError> {
+pub(crate) fn check_absolute_url(key: &'static str, value: &str) -> Result<(), ConfigError> {
     match url::Url::parse(value) {
         Ok(url) if matches!(url.scheme(), "http" | "https") && url.has_host() => Ok(()),
         Ok(_) => Err(ConfigError::Invalid {
@@ -471,7 +496,7 @@ fn check_absolute_url(key: &'static str, value: &str) -> Result<(), ConfigError>
     }
 }
 
-fn check_path(key: &'static str, value: &str) -> Result<(), ConfigError> {
+pub(crate) fn check_path(key: &'static str, value: &str) -> Result<(), ConfigError> {
     if value.starts_with('/') && !value.contains("//") && !value.contains(['?', '#', ' ']) {
         Ok(())
     } else {
