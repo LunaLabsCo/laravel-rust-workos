@@ -211,6 +211,10 @@ pub struct Messages {
     pub password_reset: String,
     /// Another reset link for the same email within a minute (`passwords.throttled`).
     pub reset_throttled: String,
+    /// An unknown invitation token, or an invitation that is no longer pending.
+    pub invitation_invalid: String,
+    /// An email other than the one the invitation was sent to.
+    pub invitation_email: String,
 }
 
 impl Default for Messages {
@@ -232,6 +236,8 @@ impl Default for Messages {
             reset_link_sent: "We have emailed your password reset link.".into(),
             password_reset: "Your password has been reset.".into(),
             reset_throttled: "Please wait before retrying.".into(),
+            invitation_invalid: "This invitation is invalid or has expired.".into(),
+            invitation_email: "The email must be the one the invitation was sent to.".into(),
         }
     }
 }

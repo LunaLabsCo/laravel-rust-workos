@@ -221,10 +221,18 @@ pub(super) fn authenticate(
             .to_owned()
     };
     Some(match grant {
-        "password" => password_grant(state, &field("email"), &field("password")),
-        "urn:workos:oauth:grant-type:magic-auth:code" => {
-            magic_grant(state, &field("email"), &field("code"))
-        }
+        "password" => password_grant(
+            state,
+            &field("email"),
+            &field("password"),
+            &field("invitation_token"),
+        ),
+        "urn:workos:oauth:grant-type:magic-auth:code" => magic_grant(
+            state,
+            &field("email"),
+            &field("code"),
+            &field("invitation_token"),
+        ),
         "urn:workos:oauth:grant-type:email-verification:code" => verification_grant(
             state,
             &field("pending_authentication_token"),
@@ -235,8 +243,14 @@ pub(super) fn authenticate(
 }
 
 /// The password grant: the right password signs in, or asks an unverified user to verify first.
-/// An unknown email, a user without a password and a wrong one read the same (C0 spike).
-fn password_grant(state: &mut State, email: &str, password: &str) -> (StatusCode, Value) {
+/// An unknown email, a user without a password and a wrong one read the same (C0 spike). An
+/// `invitation_token` is accepted (C4's [`users`](super::users)).
+fn password_grant(
+    state: &mut State,
+    email: &str,
+    password: &str,
+    invitation_token: &str,
+) -> (StatusCode, Value) {
     let user = find_user(state, email).filter(|user| {
         state
             .passwords
@@ -249,7 +263,11 @@ fn password_grant(state: &mut State, email: &str, password: &str) -> (StatusCode
             json!({ "code": "invalid_credentials", "message": format!("Invalid credentials for '{email}'.") }),
         );
     };
-    if !user.email_verified {
+    let verified = match super::users::accept(state, &user, invitation_token) {
+        Ok(verified) => verified,
+        Err(answer) => return answer,
+    };
+    if !user.email_verified && !verified {
         return verification_required(state, &user);
     }
     super::orgs::sign_in(state, &user.workos_id)
@@ -338,7 +356,12 @@ fn code_error(code: &str) -> (StatusCode, Value) {
 }
 
 /// The magic-auth grant: the right code signs the user in, or asks an unverified one to verify.
-fn magic_grant(state: &mut State, email: &str, code: &str) -> (StatusCode, Value) {
+fn magic_grant(
+    state: &mut State,
+    email: &str,
+    code: &str,
+    invitation_token: &str,
+) -> (StatusCode, Value) {
     let Some(attempts) = state.codes.magic.get_mut(&email.to_lowercase()) else {
         return code_error("invalid_one_time_code");
     };
@@ -348,7 +371,11 @@ fn magic_grant(state: &mut State, email: &str, code: &str) -> (StatusCode, Value
     let Some(user) = find_user(state, email) else {
         return code_error("invalid_one_time_code");
     };
-    if !user.email_verified {
+    let verified = match super::users::accept(state, &user, invitation_token) {
+        Ok(verified) => verified,
+        Err(answer) => return answer,
+    };
+    if !user.email_verified && !verified {
         return verification_required(state, &user);
     }
     state.grant(TokenBuilder::new(user.workos_id))
@@ -447,7 +474,8 @@ fn verification_grant(state: &mut State, token: &str, code: &str) -> (StatusCode
     for user in state.users.iter_mut().filter(|u| u.workos_id == user_id) {
         user.email_verified = true;
     }
-    state.grant(TokenBuilder::new(user_id))
+    // A membership (one an invitation just added, say) applies as on any sign-in.
+    super::orgs::memberships(state, &user_id)
 }
 
 fn invalid_pending() -> (StatusCode, Value) {

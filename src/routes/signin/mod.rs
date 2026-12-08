@@ -6,6 +6,7 @@
 //! | --- | --- | --- | --- |
 //! | POST | `/workos/login` | [`password_login`] (`WORKOS_SIGNIN_PASSWORD`, on by default) | C2 |
 //! | DELETE | `/workos/pending` | [`forget_pending`] | C2 |
+//! | POST | `/workos/register` | [`sign_up`] (`WORKOS_SIGNIN_REGISTER` or `WORKOS_SIGNIN_INVITATIONS`) | C4 |
 //! | POST | `/workos/email/verify` | [`verify_email`] | C3 |
 //! | POST | `/workos/email/verification-notification` | [`resend_verification`] | C3 |
 //! | POST | `/workos/magic-code` | [`send_magic_code`] (`WORKOS_SIGNIN_MAGIC_CODE=true`) | C3 |
@@ -46,6 +47,7 @@ mod magic;
 mod organization;
 mod password;
 mod pending;
+mod register;
 mod reset;
 mod two_factor;
 mod verify;
@@ -55,6 +57,7 @@ pub use self::magic::{send_magic_code, verify_magic_code};
 pub use self::organization::select_organization;
 pub use self::password::password_login;
 pub use self::pending::forget_pending;
+pub use self::register::sign_up;
 pub use self::reset::{reset_password, send_reset_link};
 pub use self::two_factor::two_factor_challenge;
 pub use self::verify::{resend_verification, verify_email};
@@ -67,12 +70,17 @@ pub(super) fn register(router: &mut laravel::routing::Router, config: &WorkosCon
     }
     let magic_code = config.signin.magic_code;
     let password = config.signin.password;
+    // Invitation sign-up works with sign-up off; the handler 404s a request without a token then.
+    let register = config.signin.register || (password && config.signin.invitations);
     router
         .prefix(config.signin_prefix())
         .middleware(laravel::auth::RedirectIfAuthenticated)
         .group(|router| {
             if password {
                 router.post("/login", password_login);
+            }
+            if register {
+                router.post("/register", sign_up);
             }
             router.post("/email/verify", verify_email);
             router.post("/email/verification-notification", resend_verification);

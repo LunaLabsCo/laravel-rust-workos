@@ -19,6 +19,8 @@ struct Login {
     email: String,
     #[validate(required)]
     password: Password,
+    /// A WorkOS invitation to accept (with `WORKOS_SIGNIN_INVITATIONS=true`; ignored otherwise).
+    invitation_token: Option<String>,
 }
 
 /// `POST {prefix}/login` (`signin` feature, `WORKOS_SIGNIN_PASSWORD`): password sign-in, Breeze's
@@ -31,6 +33,8 @@ struct Login {
 ///   step, clears the count.
 /// - A wrong password and an unknown email answer the same `email => "These credentials do not
 ///   match our records."` (`auth.failed`).
+/// - With `WORKOS_SIGNIN_INVITATIONS=true`, an `invitation_token` is checked (pending, for this
+///   email) and accepted at the grant ([`signin::PasswordSignIn::invitation_token`]).
 /// - Success redirects to the intended URL, else `WORKOS_HOME`; a step redirects to its page. A
 ///   request that expects JSON gets `200 {"next": null, "redirect": …}` or `200 {"next": "<step>",
 ///   …props}`, and errors as `422 {message, errors}`.
@@ -53,7 +57,14 @@ pub async fn password_login(request: Request) -> laravel::Result<Response> {
     let intended = session
         .get::<String>(crate::routes::INTENDED_KEY)
         .and_then(|url| crate::routes::same_origin(&url, &request.origin()));
-    let result = signin::password(request, &email, &input.password).await;
+    let mut sign_in = signin::password(request, &email, &input.password);
+    if let Some(token) = input
+        .invitation_token
+        .filter(|token| crate::routes::config().signin.invitations && !token.is_empty())
+    {
+        sign_in = sign_in.invitation_token(token);
+    }
+    let result = sign_in.await;
     match &result {
         Ok(_) => rate_limit::clear(&key).await?,
         Err(SignInError::InvalidCredentials) => rate_limit::hit(&key, LIMIT).await?,

@@ -112,7 +112,7 @@ pub use crate::provider::WorkosServiceProvider;
 #[cfg(feature = "session-sealed")]
 #[cfg_attr(docsrs, doc(cfg(feature = "session-sealed")))]
 pub use crate::session::sealed;
-pub use crate::store::{Profile, UserStore, Users, WorkosUser};
+pub use crate::store::{Profile, Refused, UserStore, Users, WorkosUser};
 
 /// `use laravel_workos::prelude::*;` for handlers and policies.
 pub mod prelude {

@@ -89,6 +89,14 @@ impl FakeWorkos {
     }
 }
 
+/// Adds `organization` to `user`'s memberships (an accepted invitation), named after its ID.
+pub(super) fn add_membership(state: &mut State, user: &str, organization: &str) {
+    let memberships = state.orgs.organizations.entry(user.to_owned()).or_default();
+    if !memberships.iter().any(|(id, _)| id == organization) {
+        memberships.push((organization.to_owned(), organization.to_owned()));
+    }
+}
+
 /// The grants this module answers (a code exchange with a queued continuation or several
 /// organizations, and organization selection), or `None` for the others.
 pub(super) fn authenticate(state: &mut State, body: Option<&Value>) -> Option<(StatusCode, Value)> {

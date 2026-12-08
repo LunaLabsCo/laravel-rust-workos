@@ -87,6 +87,46 @@ impl From<::workos::User> for Profile {
     }
 }
 
+/// A store's refusal to let a WorkOS user in, such as an invite-only app's
+/// [`WorkosModel::create_from_profile`](crate::store::WorkosModel) for an email with no invite.
+/// Return it from [`UserStore::sync`] (or a model's `create_from_profile`) as
+/// `Err(Refused::new("…").into())`.
+///
+/// The crate then revokes the WorkOS session the sign-in just created, so none is left behind,
+/// and answers:
+/// - on the AuthKit callback, `403`;
+/// - on the custom sign-in routes (`signin` feature), a field error on `email` with the message
+///   ([`SignInError::Refused`](crate::signin::SignInError)).
+///
+/// ```ignore
+/// async fn create_from_profile(profile: &Profile) -> laravel::Result<Self> {
+///     if !Invite::open_for(&profile.email).await? {
+///         return Err(Refused::new("Você precisa de um convite para entrar.").into());
+///     }
+///     create!(User { /* … */ }).await
+/// }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, laravel::errors::Status)]
+#[error("{message}")]
+#[status(403)]
+pub struct Refused {
+    message: String,
+}
+
+impl Refused {
+    /// A refusal with `message`, which the visitor sees on the sign-in routes.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// The message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
 /// What [`UserStore::sync`] did.
 #[derive(Clone, Debug)]
 #[non_exhaustive]

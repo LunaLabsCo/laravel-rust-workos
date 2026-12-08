@@ -78,6 +78,10 @@ pub trait WorkosModel: Model + Authenticatable<Id = <Self as Model>::Key> {
     /// callback then dispatches [`UserRegistered`](crate::events::UserRegistered).
     ///
     /// It must store `profile.workos_id` in [`WORKOS_ID_COLUMN`](Self::WORKOS_ID_COLUMN).
+    ///
+    /// An invite-only app refuses a user it has no invite for with
+    /// `Err(Refused::new("…").into())` ([`Refused`](crate::Refused)): the sign-in ends with the
+    /// message (a `403` on the callback), and the WorkOS session it created is revoked.
     fn create_from_profile(profile: &Profile)
     -> impl Future<Output = laravel::Result<Self>> + Send;
 

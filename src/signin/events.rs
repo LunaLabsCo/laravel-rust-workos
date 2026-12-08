@@ -60,3 +60,27 @@ impl std::fmt::Debug for PasswordResetLinkCreated {
             .finish()
     }
 }
+
+/// A WorkOS invitation was accepted: the sign-in or sign-up that carried its `invitation_token`
+/// finished ([`signin::register`](super::register), [`signin::password`](super::password), a
+/// magic code, or the step that followed one of them). Dispatched after
+/// [`SignedIn`](crate::events::SignedIn), whatever sends the emails.
+///
+/// Not dispatched for `GET {prefix}/login?invitation_token=`: that token goes to AuthKit or the
+/// provider, which checks and accepts it, and the crate never looks it up.
+///
+/// It's the hook for an app that gives local roles on acceptance. An organization invitation's
+/// membership and role are WorkOS's: they reach [`Member`](crate::Member) through the token's
+/// `org_id` and `role` claims.
+#[derive(Clone, Debug, Event)]
+#[non_exhaustive]
+pub struct InvitationAccepted {
+    /// The invitation's ID (`invitation_…`).
+    pub invitation_id: String,
+    /// The organization the invitation added the user to, if any.
+    pub organization_id: Option<String>,
+    /// The WorkOS user ID.
+    pub workos_id: String,
+    /// The local user's ID, serialized (as in [`SignedIn`](crate::events::SignedIn)).
+    pub user_id: serde_json::Value,
+}

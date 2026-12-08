@@ -10,6 +10,7 @@
 //! | POST | `/workos/reset-password` | [`reset_password`] (`signin`) |
 //! | POST | `/workos/organization` | [`select_organization`] (`signin` feature) |
 //! | POST | `/workos/two-factor-challenge` | [`two_factor_challenge`] (`signin` feature) |
+//! | POST | `/workos/register` | [`sign_up`] (`signin`, off by default) |
 //!
 //! With the `signin` feature, the custom sign-in routes (`POST {prefix}/login`, the code steps,
 //! `DELETE {prefix}/pending`, …) sit under `WORKOS_SIGNIN_PREFIX` (default: the same prefix);
@@ -55,7 +56,7 @@ pub use self::signin::two_factor_challenge;
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
 pub use self::signin::{
     forget_pending, password_login, resend_verification, reset_password, select_organization,
-    send_magic_code, send_reset_link, verify_email, verify_magic_code,
+    send_magic_code, send_reset_link, sign_up, verify_email, verify_magic_code,
 };
 
 /// Registers our routes on `routing`, under `config.routes.prefix`, unless `config.routes.enabled`

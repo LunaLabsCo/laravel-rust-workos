@@ -223,7 +223,9 @@ impl std::fmt::Debug for MagicCodeRequest {
 }
 
 impl MagicCodeRequest {
-    /// A WorkOS invitation to accept when the code signs in.
+    /// A WorkOS invitation to accept when the code signs in. It is checked first (pending, and for
+    /// this email): a bad one is [`SignInError::InvalidInvitation`] or
+    /// [`SignInError::InvitationEmailMismatch`], not "sent".
     pub fn invitation_token(mut self, token: impl Into<String>) -> Self {
         self.invitation_token = Some(SecretString::from(token.into()));
         self
@@ -247,6 +249,14 @@ impl MagicCodeRequest {
         let return_to = outcome::check_return_to(&request, return_to)?;
         let config = crate::routes::config();
         let email = email.trim().to_lowercase();
+        let workos = laravel::resolve::<Workos>()
+            .await
+            .map_err(SignInError::Framework)?;
+        // An invitation is checked before WorkOS sends anything (C4).
+        let invitation = match &invitation_token {
+            Some(token) => Some(super::invitation::check(&workos, token.expose(), &email).await?),
+            None => None,
+        };
 
         let body = CreateMagicCodeAndReturn {
             email: email.clone(),
@@ -257,9 +267,6 @@ impl MagicCodeRequest {
             signals_id: None,
             locale: config.signin.locale.as_deref().and_then(|l| l.parse().ok()),
         };
-        let workos = laravel::resolve::<Workos>()
-            .await
-            .map_err(SignInError::Framework)?;
         let created = workos
             .client()
             .user_management()
@@ -268,6 +275,7 @@ impl MagicCodeRequest {
 
         let mut state = PendingState::magic_code(&email, pending::now());
         state.invitation_token = invitation_token;
+        state.invitation = invitation;
         state.return_to = return_to;
         match created {
             Ok(magic) => {
