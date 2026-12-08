@@ -277,6 +277,35 @@ async fn ten_concurrent_requests_share_one_refresh(app: Application) {
     assert_eq!(events.dispatched::<SessionRefreshed>().len(), 1);
 }
 
+/// U7b: the request that started the WorkOS refresh is dropped mid-call (its client went away).
+/// The call runs detached, so it finishes, and the next request with the same tokens gets the
+/// rotated ones instead of presenting the already-rotated refresh token again.
+#[laravel::test(app = create_slow_refresh)]
+async fn a_dropped_request_does_not_cancel_its_refresh(app: Application) {
+    let events = laravel::event::fake();
+    let session = signed_in(&app).await;
+    let expired = fake().issue(TokenBuilder::new("user_01").expired());
+
+    let mut first = Box::pin(with_tokens(app.get("/me"), &session, &expired).into_future());
+    tokio::select! {
+        _ = &mut first => panic!("the first request finished before WorkOS answered"),
+        () = async {
+            while refreshes(&fake()) == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        } => {}
+    }
+    drop(first);
+
+    let second = with_tokens(app.get("/me"), &session, &expired).await;
+    second.assert_ok().assert_see("me taylor@example.com");
+    second.assert_session_where::<Value>(SESSION_KEY, |stored| {
+        stored["refresh_token"].as_str() != Some(expired.refresh_token.expose())
+    });
+    assert_eq!(refreshes(&fake()), 1, "exactly one WorkOS refresh call");
+    assert_eq!(events.dispatched::<SessionRefreshed>().len(), 1);
+}
+
 // ------------------------------------------------------------------ logout (Q15)
 
 #[laravel::test(app = create)]

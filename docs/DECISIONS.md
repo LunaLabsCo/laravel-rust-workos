@@ -56,6 +56,11 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
 - Refresh trigger (PHP parity, standing rule): like PHP's `ensureAccessTokenIsValid`, U7 tries a refresh on ANY
   verify failure (expired or `invalid_jwt`), and logs out only when the refresh fails. Hard rejections that a
   refresh can't fix (impersonator mismatch, agent/widget token) still log out directly.
+- Refresh survives disconnects (U7b): the single-flight WorkOS refresh runs as a detached task in the caller's
+  application context (`Context::current()` + `tokio::spawn`, like `laravel::task::spawn`) and publishes its outcome
+  on a `watch` channel, so a dropped initiating request no longer makes the next caller resend a rotated refresh
+  token. Still keyed by SHA-256 of the refresh token, 30 s reuse window. `Refreshed::reused` is `false` for the
+  first caller to see the outcome (not necessarily the starter), so `SessionRefreshed` still fires once.
 - Store migrations (U5): add `fn migrations() -> Option<Migrations> { None }` to `UserStore`; `DbStore` overrides it
   and the provider registers it only for the app's chosen store. Feature unification must not migrate apps that
   don't use `DbStore`.

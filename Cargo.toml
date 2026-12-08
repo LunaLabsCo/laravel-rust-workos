@@ -59,7 +59,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+# `rt`: the single-flight refresh runs as a detached task (the framework already pulls it in).
+tokio = { version = "1", features = ["sync", "rt"] }
 sha2 = "0.11"
 tracing = "0.1"
 # `testing` only: mints RS256 test tokens. Same copy workos pins (Cargo can't hold two 10.x).

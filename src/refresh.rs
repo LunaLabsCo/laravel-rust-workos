@@ -9,6 +9,11 @@
 //! token: the middleware also refreshes after an access token fails to verify, whose claims can't
 //! be trusted, and only a caller holding the old refresh token is owed the new tokens.
 //!
+//! The WorkOS call runs as a detached task (in the caller's application context, like
+//! `laravel::task::spawn`), not in the request that started it: if that client disconnects and its
+//! request future is dropped, the call still finishes and hands the rotated tokens to the next
+//! caller, instead of that caller presenting the already-rotated refresh token again.
+//!
 //! It is process-local; servers that share sessions without sticky routing can still race (F4 adds
 //! a cache lock).
 //!
@@ -17,11 +22,14 @@
 //! branch.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use laravel::context::Context;
 use sha2::{Digest, Sha256};
-use tokio::sync::OnceCell;
+use tokio::sync::watch;
+use tracing::Instrument;
 use workos::resources::user_management::AuthenticateWithRefreshTokenParams;
 
 use crate::client::Workos;
@@ -40,14 +48,25 @@ type Outcome = std::result::Result<TokenSet, Reason>;
 pub struct Refreshed {
     /// The new tokens.
     pub tokens: TokenSet,
-    /// `true` when another caller made the WorkOS call and these are its tokens.
+    /// `true` when another caller already received these tokens. Exactly one caller per WorkOS
+    /// call gets `false` (the first to see the outcome, usually the one that started the call), so
+    /// it alone dispatches `SessionRefreshed`, even when the starter was dropped mid-call.
     pub reused: bool,
 }
 
 /// One refresh of one refresh token: in flight, or finished less than [`REUSE_WINDOW`] ago.
 struct Flight {
     started: Instant,
-    outcome: Arc<OnceCell<Outcome>>,
+    /// `None` while the detached call runs; closed without a value if the call panicked.
+    outcome: watch::Receiver<Option<Outcome>>,
+    /// Set by the first caller that takes the outcome (see [`Refreshed::reused`]).
+    claimed: Arc<AtomicBool>,
+}
+
+impl Flight {
+    fn finished(&self) -> bool {
+        self.outcome.borrow().is_some() || self.outcome.has_changed().is_err()
+    }
 }
 
 /// Single-flight refresh, per refresh token. A container singleton.
@@ -76,43 +95,59 @@ impl Refresher {
     /// token (`invalid_grant`), and [`Reason::RefreshFailed`] for any other failure. Either way the
     /// session is over (Q15): log the user out.
     pub async fn refresh(&self, tokens: &TokenSet) -> Result<Refreshed> {
-        let outcome = self.flight(tokens.refresh_token.expose());
-        let mut called = false;
-        let result = outcome
-            .get_or_init(|| {
-                called = true;
-                self.call(tokens)
-            })
-            .await
-            .clone();
-        result
+        let (mut outcome, claimed) = self.flight(tokens);
+        let outcome = match outcome.wait_for(Option::is_some).await {
+            Ok(outcome) => outcome.clone().unwrap_or(Err(Reason::RefreshFailed)),
+            // The detached call panicked before publishing an outcome.
+            Err(_) => Err(Reason::RefreshFailed),
+        };
+        outcome
             .map(|tokens| Refreshed {
                 tokens,
-                reused: !called,
+                reused: claimed.swap(true, Ordering::AcqRel),
             })
             .map_err(Error::Session)
     }
 
-    /// The flight for `refresh_token`, joining one that is in flight or recent. Drops flights that
-    /// finished more than [`REUSE_WINDOW`] ago.
-    fn flight(&self, refresh_token: &str) -> Arc<OnceCell<Outcome>> {
-        let key: Key = Sha256::digest(refresh_token.as_bytes()).into();
+    /// The flight for `tokens.refresh_token`, joining one that is in flight or recent, or starting
+    /// one. Drops flights that finished more than [`REUSE_WINDOW`] ago.
+    fn flight(&self, tokens: &TokenSet) -> (watch::Receiver<Option<Outcome>>, Arc<AtomicBool>) {
+        let key: Key = Sha256::digest(tokens.refresh_token.expose().as_bytes()).into();
         let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-        flights.retain(|_, flight| {
-            flight.started.elapsed() < REUSE_WINDOW || !flight.outcome.initialized()
+        flights.retain(|_, flight| flight.started.elapsed() < REUSE_WINDOW || !flight.finished());
+        let flight = flights.entry(key).or_insert_with(|| {
+            let (sender, outcome) = watch::channel(None);
+            self.start(tokens, sender);
+            Flight {
+                started: Instant::now(),
+                outcome,
+                claimed: Arc::new(AtomicBool::new(false)),
+            }
         });
-        let flight = flights.entry(key).or_insert_with(|| Flight {
-            started: Instant::now(),
-            outcome: Arc::new(OnceCell::new()),
+        (flight.outcome.clone(), Arc::clone(&flight.claimed))
+    }
+
+    /// Starts the one WorkOS call of a flight as a detached task that publishes its outcome to
+    /// `sender`, whether or not the caller that started it is still waiting. The task runs in the
+    /// caller's application context (Laravel's HTTP client needs one) and tracing span.
+    fn start(&self, tokens: &TokenSet, sender: watch::Sender<Option<Outcome>>) {
+        let call = Self::call(self.workos.clone(), tokens.clone());
+        let task = async move {
+            sender.send_replace(Some(call.await));
+        }
+        .instrument(tracing::Span::current());
+        drop(match Context::current() {
+            Some(context) => tokio::spawn(context.scope(task)),
+            // Outside the application the transport fails with `OutsideApplication`; the outcome
+            // is still published.
+            None => tokio::spawn(task),
         });
-        Arc::clone(&flight.outcome)
     }
 
     /// The one WorkOS call of a flight.
-    async fn call(&self, tokens: &TokenSet) -> Outcome {
+    async fn call(workos: Workos, tokens: TokenSet) -> Outcome {
         let params = AuthenticateWithRefreshTokenParams::new(tokens.refresh_token.clone());
-        match self
-            .workos
+        match workos
             .client()
             .user_management()
             .authenticate_with_refresh_token(params)
@@ -215,6 +250,38 @@ mod tests {
             .await
             .expect("refreshed again");
         assert_eq!(fake.count(Method::POST, AUTHENTICATE), 2);
+    }
+
+    /// The caller that started the WorkOS call is dropped mid-call (its client disconnected): the
+    /// call still finishes, and the next caller gets the rotated tokens without a second call.
+    #[tokio::test]
+    async fn a_dropped_starter_does_not_cancel_the_refresh() {
+        let fake = FakeWorkos::new("client_test").refresh_latency(Duration::from_millis(50));
+        let tokens = fake.issue(TokenBuilder::new("user_01").expired());
+        let refresher = refresher(&fake);
+
+        let starter = refresher.refresh(&tokens);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), starter)
+                .await
+                .is_err(),
+            "still in flight when dropped"
+        );
+        assert_eq!(fake.count(Method::POST, AUTHENTICATE), 1);
+
+        let second = refresher
+            .refresh(&tokens)
+            .await
+            .expect("the rotated tokens");
+        assert_eq!(fake.count(Method::POST, AUTHENTICATE), 1);
+        assert_ne!(
+            second.tokens.refresh_token.expose(),
+            tokens.refresh_token.expose()
+        );
+        assert!(
+            !second.reused,
+            "the first caller to see the outcome claims it"
+        );
     }
 
     #[tokio::test]
