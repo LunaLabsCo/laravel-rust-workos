@@ -18,8 +18,14 @@
 //! a cache lock).
 //!
 //! **Failure policy (Q15, PHP behaviour):** any failed refresh (`invalid_grant`, a WorkOS error or
-//! outage) ends the session: the caller logs the user out. There is no "503 and keep the session"
-//! branch.
+//! outage) ends the session: the caller logs the user out. `WORKOS_REFRESH_OUTAGE=keep`
+//! ([`RefreshOutage::Keep`](crate::config::RefreshOutage::Keep), answer B to Q21) changes one case:
+//! when WorkOS is down (a `5xx`, a `429`, a timeout or a connection failure), the session
+//! middleware keeps the session and answers `503` instead; a rejected refresh token still logs out.
+//!
+//! An outage's outcome is shared only with the callers already waiting for that call. Once it has
+//! finished, the next caller with the same refresh token tries WorkOS again, so one failed call
+//! doesn't answer `503` for the whole [`REUSE_WINDOW`].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +46,39 @@ use crate::session::TokenSet;
 pub const REUSE_WINDOW: Duration = Duration::from_secs(30);
 
 type Key = [u8; 32];
-type Outcome = std::result::Result<TokenSet, Reason>;
+type Outcome = std::result::Result<TokenSet, Failure>;
+
+/// Why a refresh failed: the [`Reason`], and whether WorkOS was unavailable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    /// [`Reason::RefreshTokenRevoked`] or [`Reason::RefreshFailed`].
+    pub(crate) reason: Reason,
+    /// WorkOS answered `5xx` or `429`, or couldn't be reached: the refresh token may still be good.
+    pub(crate) outage: bool,
+}
+
+impl Failure {
+    fn failed() -> Self {
+        Self {
+            reason: Reason::RefreshFailed,
+            outage: false,
+        }
+    }
+
+    /// Classifies a failed refresh call.
+    fn of(error: &Error) -> Self {
+        if error.is_invalid_grant() {
+            return Self {
+                reason: Reason::RefreshTokenRevoked,
+                outage: false,
+            };
+        }
+        Self {
+            reason: Reason::RefreshFailed,
+            outage: error.is_outage(),
+        }
+    }
+}
 
 /// The outcome of [`Refresher::refresh`].
 #[derive(Clone, Debug)]
@@ -66,6 +104,16 @@ struct Flight {
 impl Flight {
     fn finished(&self) -> bool {
         self.outcome.borrow().is_some() || self.outcome.has_changed().is_err()
+    }
+
+    /// Whether a later caller may take this flight's outcome: while it is in flight, and for
+    /// [`REUSE_WINDOW`] after it started unless WorkOS was down (the next caller retries).
+    fn reusable(&self) -> bool {
+        if !self.finished() {
+            return true;
+        }
+        let outage = matches!(&*self.outcome.borrow(), Some(Err(failure)) if failure.outage);
+        !outage && self.started.elapsed() < REUSE_WINDOW
     }
 }
 
@@ -95,26 +143,34 @@ impl Refresher {
     /// token (`invalid_grant`), and [`Reason::RefreshFailed`] for any other failure. Either way the
     /// session is over (Q15): log the user out.
     pub async fn refresh(&self, tokens: &TokenSet) -> Result<Refreshed> {
+        self.refresh_or_fail(tokens)
+            .await
+            .map_err(|failure| Error::Session(failure.reason))
+    }
+
+    /// [`refresh`](Self::refresh), keeping whether a failure was an outage.
+    pub(crate) async fn refresh_or_fail(
+        &self,
+        tokens: &TokenSet,
+    ) -> std::result::Result<Refreshed, Failure> {
         let (mut outcome, claimed) = self.flight(tokens);
         let outcome = match outcome.wait_for(Option::is_some).await {
-            Ok(outcome) => outcome.clone().unwrap_or(Err(Reason::RefreshFailed)),
+            Ok(outcome) => outcome.clone().unwrap_or_else(|| Err(Failure::failed())),
             // The detached call panicked before publishing an outcome.
-            Err(_) => Err(Reason::RefreshFailed),
+            Err(_) => Err(Failure::failed()),
         };
-        outcome
-            .map(|tokens| Refreshed {
-                tokens,
-                reused: claimed.swap(true, Ordering::AcqRel),
-            })
-            .map_err(Error::Session)
+        outcome.map(|tokens| Refreshed {
+            tokens,
+            reused: claimed.swap(true, Ordering::AcqRel),
+        })
     }
 
     /// The flight for `tokens.refresh_token`, joining one that is in flight or recent, or starting
-    /// one. Drops flights that finished more than [`REUSE_WINDOW`] ago.
+    /// one. Drops flights that finished more than [`REUSE_WINDOW`] ago, and finished outages.
     fn flight(&self, tokens: &TokenSet) -> (watch::Receiver<Option<Outcome>>, Arc<AtomicBool>) {
         let key: Key = Sha256::digest(tokens.refresh_token.expose().as_bytes()).into();
         let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-        flights.retain(|_, flight| flight.started.elapsed() < REUSE_WINDOW || !flight.finished());
+        flights.retain(|_, flight| flight.reusable());
         let flight = flights.entry(key).or_insert_with(|| {
             let (sender, outcome) = watch::channel(None);
             self.start(tokens, sender);
@@ -158,11 +214,7 @@ impl Refresher {
             Err(error) => {
                 let error = Error::from(error);
                 tracing::warn!(%error, "laravel-rust-workos: refreshing the WorkOS session failed");
-                Err(if error.is_invalid_grant() {
-                    Reason::RefreshTokenRevoked
-                } else {
-                    Reason::RefreshFailed
-                })
+                Err(Failure::of(&error))
             }
         }
     }
@@ -302,6 +354,52 @@ mod tests {
             refresher.refresh(&outage).await,
             Err(Error::Session(Reason::RefreshFailed))
         ));
+    }
+
+    #[tokio::test]
+    async fn an_outage_is_not_reused_once_finished_but_a_rejection_is() {
+        let fake = FakeWorkos::new("client_test");
+        let refresher = refresher(&fake);
+
+        let tokens = fake.issue(TokenBuilder::new("user_01").expired());
+        fake.next_refresh(FakeOutcome::ServerError);
+        let outage = refresher.refresh_or_fail(&tokens).await.unwrap_err();
+        assert_eq!(
+            outage,
+            Failure {
+                reason: Reason::RefreshFailed,
+                outage: true
+            }
+        );
+        // The next caller tries WorkOS again, and gets the tokens.
+        refresher
+            .refresh(&tokens)
+            .await
+            .expect("refreshed after the outage");
+        assert_eq!(fake.count(Method::POST, AUTHENTICATE), 2);
+
+        fake.next_refresh(FakeOutcome::Timeout);
+        let timed_out = fake.issue(TokenBuilder::new("user_01"));
+        assert!(
+            refresher
+                .refresh_or_fail(&timed_out)
+                .await
+                .unwrap_err()
+                .outage
+        );
+
+        let revoked = fake.issue(TokenBuilder::new("user_01"));
+        fake.next_refresh(FakeOutcome::InvalidGrant);
+        let rejection = refresher.refresh_or_fail(&revoked).await.unwrap_err();
+        assert!(!rejection.outage);
+        assert_eq!(rejection.reason, Reason::RefreshTokenRevoked);
+        let calls = fake.count(Method::POST, AUTHENTICATE);
+        refresher.refresh_or_fail(&revoked).await.unwrap_err();
+        assert_eq!(
+            fake.count(Method::POST, AUTHENTICATE),
+            calls,
+            "a rejection is reused"
+        );
     }
 
     #[tokio::test]

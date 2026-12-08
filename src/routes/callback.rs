@@ -28,13 +28,9 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
     use laravel::session::Session;
     use workos::resources::user_management::AuthenticateWithCodeParams;
 
-    use crate::claims::Claims;
     use crate::client::Workos;
     use crate::error::ResultExt;
-    use crate::events::SignedIn;
-    use crate::session::laravel::SessionLogin;
-    use crate::session::{LOGIN_STATE_KEY, SESSION_KEY, TokenSet};
-    use crate::store::Profile;
+    use crate::session::LOGIN_STATE_KEY;
 
     let session = request.extension::<Session>().cloned().ok_or_else(|| {
         laravel::Error::msg(
@@ -68,30 +64,10 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
         .await
         .map_err(|error| Error::from_code_exchange(error).into_laravel())?;
 
-    // The token comes straight from WorkOS's API (over TLS, for our API key), like PHP the
-    // callback reads it without a JWKS round trip; the session middleware verifies it after.
-    let claims = Claims::decode_unverified(response.access_token.expose()).into_laravel()?;
-    let tokens = TokenSet::new(response.access_token, response.refresh_token)
-        .with_impersonator(response.impersonator);
-    let organization_id = response.organization_id.or_else(|| claims.org_id.clone());
-    let profile = Profile::from(response.user);
     let inertia = super::is_inertia(&request);
-
-    let login = laravel::resolve::<SessionLogin>().await?;
-    let (parts, _body) = request.into_http().into_parts();
-    let user = login.sign_in(&parts, &profile).await?;
-    // After the login, which regenerated the session ID (PHP regenerates after storing them).
-    session.put(SESSION_KEY, &tokens);
+    super::complete::complete_sign_in(request, &session, response).await?;
     // The login used the intended URL (if any); forget it, like `Redirect::intended`.
     session.forget(super::login::INTENDED_KEY);
-
-    laravel::event::dispatch(SignedIn {
-        workos_id: profile.workos_id.clone(),
-        user_id: Some(user.user_id),
-        session_id: claims.sid,
-        organization_id,
-    })
-    .await?;
 
     let to = pending.previous_url.unwrap_or_else(|| super::config().home);
     super::redirect(inertia, &to)

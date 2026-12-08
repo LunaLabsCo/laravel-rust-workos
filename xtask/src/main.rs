@@ -5,7 +5,7 @@
 use std::process::{Command, ExitCode};
 
 /// The docs.rs feature list (Cargo.toml `[package.metadata.docs.rs]`).
-const DOCS_FEATURES: &str = "session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,testing";
+const DOCS_FEATURES: &str = "session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,signin,testing";
 
 const GUARD_NO_SESSION: &str = "enable `session-laravel` (default) or `session-sealed`";
 const GUARD_NO_STORE: &str = "`session-laravel` needs a user store";
@@ -104,6 +104,19 @@ fn rows() -> Vec<Row> {
             "session-laravel,store-model,sqlite,testing,webhooks",
         ),
         tests("tests (e) sealed", "session-sealed,testing,webhooks"),
+        tests(
+            "tests (g) signin",
+            "session-laravel,store-memory,signin,testing",
+        ),
+        row(
+            "signin without testing",
+            &[
+                "check",
+                "--no-default-features",
+                "--features",
+                "signin,store-workos",
+            ],
+        ),
         tests("tests (f) docs.rs list", DOCS_FEATURES),
         row("docs", &["doc", "--no-deps", "--features", DOCS_FEATURES]),
         Row {

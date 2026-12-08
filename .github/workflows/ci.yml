@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   # Keep in sync with [package.metadata.docs.rs] in Cargo.toml and xtask/src/main.rs.
-  DOCS_FEATURES: session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,testing
+  DOCS_FEATURES: session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,signin,testing
 
 # Runners need cmake and a C compiler for aws-lc-rs (a workos dependency); ubuntu-latest has both.
 jobs:
@@ -58,6 +58,8 @@ jobs:
       # Valid with no store, so the store filter above skips it.
       - name: sealed-only
         run: cargo check --no-default-features --features session-sealed
+      - name: signin without testing
+        run: cargo check --no-default-features --features signin,store-workos
 
   guards:
     runs-on: ubuntu-latest
@@ -92,7 +94,9 @@ jobs:
           - name: (e) sealed
             args: --no-default-features --features session-sealed,testing,webhooks
           - name: (f) docs.rs list
-            args: --no-default-features --features session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,testing
+            args: --no-default-features --features session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,signin,testing
+          - name: (g) signin
+            args: --no-default-features --features session-laravel,store-memory,signin,testing
     name: test ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4

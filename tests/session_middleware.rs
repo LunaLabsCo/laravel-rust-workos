@@ -59,6 +59,11 @@ async fn ability(request: Request) -> laravel::Result<&'static str> {
 }
 
 fn builder(fake: FakeWorkos) -> ApplicationBuilder {
+    builder_with(fake, &[])
+}
+
+/// [`builder`] with extra env vars.
+fn builder_with(fake: FakeWorkos, extra: &[(&str, &str)]) -> ApplicationBuilder {
     let mut env = Env::default();
     env.set(
         [
@@ -71,6 +76,7 @@ fn builder(fake: FakeWorkos) -> ApplicationBuilder {
             ("WORKOS_REDIRECT_URL", "http://localhost/workos/callback"),
         ]
         .into_iter()
+        .chain(extra.iter().copied())
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect(),
     );
@@ -93,6 +99,11 @@ fn base_fake() -> FakeWorkos {
 
 fn create() -> Application {
     builder(base_fake()).create()
+}
+
+/// `WORKOS_REFRESH_OUTAGE=keep` (Q21, answer B).
+fn create_keep() -> Application {
+    builder_with(base_fake(), &[("WORKOS_REFRESH_OUTAGE", "keep")]).create()
 }
 
 /// WorkOS answers refreshes after 50 ms, so concurrent requests overlap.
@@ -350,7 +361,7 @@ async fn a_revoked_refresh_token_logs_out(app: Application) {
 
 #[laravel::test(app = create)]
 async fn a_workos_outage_during_refresh_logs_out_too(app: Application) {
-    // Q15 follows PHP: no "503 and keep the session" branch.
+    // Q15 follows PHP by default; `WORKOS_REFRESH_OUTAGE=keep` is the opt-in 503 branch (below).
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
     let expired = FakeWorkos::current()
@@ -368,6 +379,77 @@ async fn a_workos_outage_during_refresh_logs_out_too(app: Application) {
         events.dispatched::<SessionInvalidated>()[0].reason,
         Reason::RefreshFailed
     );
+}
+
+// ------------------------------------------------------------------ WORKOS_REFRESH_OUTAGE=keep
+
+/// Under `keep`, a WorkOS outage during the refresh answers `503` and keeps the session: the
+/// tokens stay, nothing is dispatched, and the next request refreshes once WorkOS is back.
+async fn assert_outage_keeps_the_session(app: &Application, outage: Outcome) {
+    let events = laravel::event::fake();
+    let session = signed_in(app).await;
+    let fake = FakeWorkos::current().await;
+    let expired = fake.issue(TokenBuilder::new("user_01").expired());
+    fake.next_refresh(outage);
+
+    let response = with_tokens(app.get("/"), &session, &expired).await;
+
+    response.assert_status(503);
+    response.assert_session_present(SESSION_KEY);
+    response.assert_authenticated();
+    assert!(events.dispatched::<SessionInvalidated>().is_empty());
+    assert_eq!(refreshes(&fake), 1);
+
+    // WorkOS is back: the same browser, with the same stored tokens, refreshes (no reused outage).
+    app.get("/")
+        .with_cookies_from(&session)
+        .with_cookies_from(&response)
+        .await
+        .assert_ok()
+        .assert_see("member taylor@example.com");
+    assert_eq!(refreshes(&fake), 2);
+    assert_eq!(events.dispatched::<SessionRefreshed>().len(), 1);
+}
+
+#[laravel::test(app = create_keep)]
+async fn keep_answers_503_and_keeps_the_session_when_workos_fails(app: Application) {
+    assert_outage_keeps_the_session(&app, Outcome::ServerError).await;
+}
+
+#[laravel::test(app = create_keep)]
+async fn keep_answers_503_and_keeps_the_session_when_workos_times_out(app: Application) {
+    assert_outage_keeps_the_session(&app, Outcome::Timeout).await;
+}
+
+#[laravel::test(app = create_keep)]
+async fn keep_still_logs_out_a_revoked_refresh_token(app: Application) {
+    let events = laravel::event::fake();
+    let session = signed_in(&app).await;
+    let fake = FakeWorkos::current().await;
+    let expired = fake.issue(TokenBuilder::new("user_01").expired());
+    fake.next_refresh(Outcome::InvalidGrant);
+
+    let response = with_tokens(app.get("/"), &session, &expired).await;
+
+    response.assert_redirect_to("/");
+    assert_logged_out(&app, &response).await;
+    assert_eq!(
+        events.dispatched::<SessionInvalidated>()[0].reason,
+        Reason::RefreshTokenRevoked
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_timeout_during_refresh_logs_out_by_default(app: Application) {
+    let session = signed_in(&app).await;
+    let fake = FakeWorkos::current().await;
+    let expired = fake.issue(TokenBuilder::new("user_01").expired());
+    fake.next_refresh(Outcome::Timeout);
+
+    let response = with_tokens(app.get("/"), &session, &expired).await;
+
+    response.assert_redirect_to("/");
+    assert_logged_out(&app, &response).await;
 }
 
 #[laravel::test(app = create)]

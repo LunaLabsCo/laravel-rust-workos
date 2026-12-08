@@ -20,6 +20,10 @@
 //!    (which invalidates the session, dropping the tokens), dispatch [`SessionInvalidated`], and
 //!    redirect to `/` like PHP's `ValidateSessionWithWorkOS`; a request that expects JSON gets the
 //!    framework's `401` instead.
+//!
+//!    With `WORKOS_REFRESH_OUTAGE=keep`, a refresh that failed because WorkOS is down (`5xx`,
+//!    `429`, timeout, connection failure) instead keeps the session and its tokens and answers
+//!    `503`; the next request tries again. A rejected refresh token still logs out.
 //! 6. Valid → load the session user with `request.user::<S::User>()` and
 //!    `RequestUser::insert(.., Member::new(user, claims))`. Tokens without a session user (the
 //!    store lost the user) leave the request a guest; the tokens stay, so our logout route can
@@ -98,6 +102,7 @@ impl<S: UserStore> Middleware for WorkosSession<S> {
                 Checked::Invalid { reason, workos_id } => {
                     return invalidate::<S::User>(request, reason, workos_id).await;
                 }
+                Checked::Unavailable => return Err(workos_unavailable()),
             }
         }
 
@@ -119,6 +124,8 @@ enum Checked {
         /// The WorkOS user, when a token verified (an expired one whose refresh failed).
         workos_id: Option<String>,
     },
+    /// WorkOS was down during the refresh and `WORKOS_REFRESH_OUTAGE=keep`: keep the session.
+    Unavailable,
 }
 
 /// Steps 3–5: verify, refresh once when that can help, and write refreshed tokens back.
@@ -145,10 +152,12 @@ async fn check(session: &Session, tokens: &TokenSet) -> laravel::Result<Checked>
     };
 
     let refresher = laravel::resolve::<Refresher>().await?;
-    let refreshed = match refresher.refresh(tokens).await {
+    let refreshed = match refresher.refresh_or_fail(tokens).await {
         Ok(refreshed) => refreshed,
-        Err(Error::Session(reason)) => return invalid(reason),
-        Err(error) => return Err(error.into_laravel()),
+        Err(failure) if failure.outage && keeps_session_in_outage() => {
+            return Ok(Checked::Unavailable);
+        }
+        Err(failure) => return invalid(failure.reason),
     };
     // Verify what WorkOS just sent too; a second failure ends the session (no second refresh).
     let claims = match verifier.verify(&refreshed.tokens).await {
@@ -168,6 +177,22 @@ async fn check(session: &Session, tokens: &TokenSet) -> laravel::Result<Checked>
         .await?;
     }
     Ok(Checked::Valid(claims))
+}
+
+/// Whether `WORKOS_REFRESH_OUTAGE=keep`.
+fn keeps_session_in_outage() -> bool {
+    laravel::config()
+        .get::<crate::config::WorkosConfig>()
+        .is_some_and(|config| config.refresh_outage == crate::config::RefreshOutage::Keep)
+}
+
+/// The `503` for a request whose refresh failed while WorkOS was down, under
+/// `WORKOS_REFRESH_OUTAGE=keep`. The session and its tokens stay.
+fn workos_unavailable() -> laravel::Error {
+    laravel::Error::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Error::Session(Reason::RefreshFailed),
+    )
 }
 
 /// Step 5: log out, then redirect to `/` (PHP), or `401` for a request that expects JSON.

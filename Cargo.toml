@@ -45,6 +45,10 @@ mysql = ["laravel-rust/database-mysql"]
 # Not implemented in 0.1 (v0.2): compiles, but its functions panic.
 webhooks = []
 
+# Your own sign-in screens over WorkOS User Management (docs/design/custom-signin.md).
+# 0.2 work in progress: the core (pending state, props, error mapping, config) without routes.
+signin = ["session-laravel"]
+
 # The test kit: token minting, an in-process fake WorkOS, acting helpers.
 testing = ["store-memory", "dep:jsonwebtoken", "tokio/time"]
 
@@ -83,6 +87,7 @@ features = [
     "store-model",
     "sqlite",
     "webhooks",
+    "signin",
     "testing",
 ]
 rustdoc-args = ["--cfg", "docsrs"]

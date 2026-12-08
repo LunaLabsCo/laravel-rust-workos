@@ -6,6 +6,9 @@ All notable changes to this crate are documented here. The format follows [Keep 
 
 ### Added
 
+- **`WORKOS_REFRESH_OUTAGE=keep`:** when a refresh fails because WorkOS is down (`5xx`, `429`, timeout, connection failure), keep the session and answer `503` instead of logging out. A revoked refresh token still logs out. The default (`logout`) stays PHP's. The single-flight refresher no longer reuses a finished outage for 30 seconds, so the next request retries. `testing::Outcome::Timeout` fakes a refresh timeout.
+- **`signin` feature (0.2 work in progress, unit C1):** the core of custom sign-in screens. `signin::PendingSignIn` (extractor for the pending step, 10-minute expiry), `signin::props` (the page's props contract), `signin::SignInError` (WorkOS sign-in errors as field errors), the `WORKOS_SIGNIN_*`, `WORKOS_EMAILS` and `WORKOS_LOCALE` settings (checked at boot), and `testing::PendingBuilder`. No routes yet.
+
 - **`ModelStore<M>` (`store-model`): WorkOS login in an app that already has login.** The app keeps its own session guard (`auth.session::<model::Users<User>>()`, as the official starter kit registers it) and adds only `WorkosServiceProvider::<ModelStore<User>>`. WorkOS users sign in as the app's `User`, and password login keeps working.
   - `WorkosModel`: the store finds users by the `workos_id` column (`WORKOS_ID_COLUMN`) and by key. The app writes `create_from_profile` (PHP's `createUsing`) and `update_from_profile` (PHP's `updateUsing`) with its own `create!`/`update!`.
   - Linking: `find_existing` (default `None`, like PHP) can return an existing user, such as one with the same verified email; `link` then writes its `workos_id`. A user already linked to another WorkOS user is refused.

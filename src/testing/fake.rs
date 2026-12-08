@@ -31,6 +31,8 @@ pub enum Outcome {
     InvalidGrant,
     /// A `500` from WorkOS.
     ServerError,
+    /// The call times out (a transport error, no response).
+    Timeout,
 }
 
 /// One request the fake received.
@@ -55,7 +57,7 @@ pub struct RecordedRequest {
 /// | --- | --- |
 /// | `GET /sso/jwks/{client_id}` | [`keys::jwks`](super::keys::jwks); only for the fake's client ID |
 /// | `POST /user_management/authenticate`, `authorization_code` | the user whose ID equals the code, else the first [`user`](Self::user); fresh tokens. `400 invalid_grant` without users |
-/// | `POST /user_management/authenticate`, `refresh_token` | the next queued [`Outcome`] (default `Ok`): rotated tokens with the same claims (and the token's impersonator in the response), after [`refresh_latency`](Self::refresh_latency) if set. A refresh token works once; reusing it is `401 invalid_grant` |
+/// | `POST /user_management/authenticate`, `refresh_token` | the next queued [`Outcome`] (default `Ok`): rotated tokens with the same claims (and the token's impersonator in the response), after [`refresh_latency`](Self::refresh_latency) if set; `Timeout` is a transport timeout. A refresh token works once; reusing it is `401 invalid_grant` |
 /// | `GET /user_management/users/{id}` | the user, or `404` |
 /// | `DELETE /user_management/users/{id}` | removes the user; `204`, or `404` |
 /// | `GET /events` | an empty list |
@@ -223,16 +225,23 @@ impl HttpTransport for FakeWorkos {
                 path: path.clone(),
                 body: body.clone(),
             });
-            let refresh_grant = path == "/user_management/authenticate"
-                && body
-                    .as_ref()
-                    .and_then(|body| body.get("grant_type"))
-                    .and_then(Value::as_str)
-                    == Some("refresh_token");
+            let refresh_grant = is_refresh_grant(&path, body.as_ref());
             state.refresh_latency.filter(|_| refresh_grant)
         };
         if let Some(latency) = latency {
             tokio::time::sleep(latency).await;
+        }
+        let timeout = {
+            let mut state = self.state();
+            let next = state.refreshes.front() == Some(&Outcome::Timeout)
+                && is_refresh_grant(&path, body.as_ref());
+            if next {
+                state.refreshes.pop_front();
+            }
+            next
+        };
+        if timeout {
+            return Err(TransportError::timeout("FakeWorkos: the refresh timed out"));
         }
         let (status, body) = self.state().route(&req.method, &path, body.as_ref());
         Ok(response(status, body))
@@ -303,6 +312,8 @@ impl State {
                         StatusCode::INTERNAL_SERVER_ERROR,
                         json!({ "message": "Internal Server Error" }),
                     ),
+                    // Answered in `execute`, before routing.
+                    Outcome::Timeout => unreachable!("a timeout has no response"),
                     Outcome::Ok => self.rotate(&refresh_token, field("organization_id")),
                 }
             }
@@ -384,6 +395,15 @@ impl State {
                 user_json,
             )
     }
+}
+
+/// Whether the request is a refresh-token grant.
+fn is_refresh_grant(path: &str, body: Option<&Value>) -> bool {
+    path == "/user_management/authenticate"
+        && body
+            .and_then(|body| body.get("grant_type"))
+            .and_then(Value::as_str)
+            == Some("refresh_token")
 }
 
 /// `created_at` for users the fake makes up.
