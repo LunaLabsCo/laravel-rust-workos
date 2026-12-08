@@ -53,3 +53,6 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
 - Commit `Cargo.lock`.
 - Open: a guest reaching `authorize::<Member<U>>` on a public route gets a 500; U7's middleware should turn this into
   401/403 (tracked from U8a's `authorizing_a_guest_against_member_is_a_server_error` test).
+- Refresh trigger (PHP parity, standing rule): like PHP's `ensureAccessTokenIsValid`, U7 tries a refresh on ANY
+  verify failure (expired or `invalid_jwt`), and logs out only when the refresh fails. Hard rejections that a
+  refresh can't fix (impersonator mismatch, agent/widget token) still log out directly.
