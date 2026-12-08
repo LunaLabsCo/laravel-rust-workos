@@ -259,7 +259,7 @@ fn password_grant(
         state
             .passwords
             .get(&user.workos_id)
-            .is_some_and(|known| known == password)
+            .is_some_and(|known| known.matches(password))
     });
     let Some(user) = user else {
         return (

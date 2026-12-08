@@ -32,6 +32,7 @@ All notable changes to this crate are documented here. The format follows [Keep 
 - **`WorkosApiStore::lazy(ttl)`.**
 - **`Error::UserConflict` (`403`):** `ModelStore` refuses a first-time WorkOS user whose email (or another unique value) a local user already has and `find_existing` didn't link, such as an unverified email. It used to fail with the database's `500`.
 - **`Profile::unverified()`** (`testing`): `profile("user_01", "ada@example.com").unverified()`.
+- **`FakeWorkos` keeps the passwords that later grants check.** A user created with `password_hash` and `password_hash_type` (a migration's import) signs in with the original password when the type is `bcrypt` (Laravel's `$2y$` included); other types are recorded but never match. `FakeWorkos::password_hash_of(id)` returns the import as a `testing::ImportedPasswordHash { hash, hash_type }`, and `password_of` stays the plaintext one. A confirmed password reset now sets the new password, so the password grant takes it and refuses the old one (or the imported hash).
 - **`FakeWorkos::assert_not_called(method, path)`**, the opposite of `assert_called`: it panics with the count and the bodies of the requests that hit the path.
 
 ### Changed

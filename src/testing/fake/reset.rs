@@ -81,8 +81,9 @@ impl State {
 
     /// `POST /user_management/password_reset/confirm {token, new_password}`: a token works once
     /// (`404 password_reset_token_not_found` after, or for one the fake never issued);
-    /// [`WEAK_PASSWORD`] fails WorkOS's policy (`400 password_reset_error`). Success verifies the email and ends every session
-    /// the user has: their refresh tokens answer `invalid_grant` from then on.
+    /// [`WEAK_PASSWORD`] fails WorkOS's policy (`400 password_reset_error`). Success sets the new
+    /// password for the password grant, verifies the email and ends every session the user has:
+    /// their refresh tokens answer `invalid_grant` from then on.
     pub(super) fn confirm_password_reset(&mut self, body: Option<&Value>) -> (StatusCode, Value) {
         let field = |key: &str| body.and_then(|b| b.get(key)).and_then(Value::as_str);
         let token = field("token").unwrap_or_default();
@@ -112,6 +113,13 @@ impl State {
         }
         self.resets[index].used = true;
         let user_id = self.resets[index].user_id.clone();
+        // The new password replaces the old one (or an imported hash) for the password grant.
+        if let Some(password) = field("new_password") {
+            self.passwords.insert(
+                user_id.clone(),
+                super::users::Credential::Plain(password.to_owned()),
+            );
+        }
         let revoked: Vec<String> = self
             .sessions
             .iter()

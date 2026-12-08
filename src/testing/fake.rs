@@ -16,6 +16,7 @@ mod radar;
 mod signin;
 mod users;
 pub use self::orgs::Continue;
+pub use self::users::ImportedPasswordHash;
 use crate::client::Workos;
 use crate::config::WorkosConfig;
 use crate::session::TokenSet;
@@ -75,19 +76,19 @@ pub struct RecordedRequest {
 /// | `GET /events` | an empty list |
 /// | `POST /user_management/authenticate`, `organization-selection` | see [`organizations`](Self::organizations) |
 /// | `POST /user_management/sessions/revoke` | `204`, or the next queued [`next_revoke`](Self::next_revoke) failure |
-/// | `POST /user_management/authenticate`, `password` | the user with that email (any case) and the password set with [`user_with_password`](Self::user_with_password); `403 email_verification_required` for an [unverified](crate::store::Profile::unverified) one (its pending token works with the email-verification grant); the user's [`organizations`](Self::organizations) as for a code exchange, or a queued [`next_password_grant`](Self::next_password_grant); `400 invalid_credentials` for an unknown email, a user without a password, or a wrong one, like WorkOS |
+/// | `POST /user_management/authenticate`, `password` | the user with that email (any case) and the password set with [`user_with_password`](Self::user_with_password), a create, an update or a reset (a `bcrypt` `password_hash` from a create is checked; other hash types never match); `403 email_verification_required` for an [unverified](crate::store::Profile::unverified) one (its pending token works with the email-verification grant); the user's [`organizations`](Self::organizations) as for a code exchange, or a queued [`next_password_grant`](Self::next_password_grant); `400 invalid_credentials` for an unknown email, a user without a password, or a wrong one, like WorkOS |
 /// | `POST /user_management/magic_auth` | a code ([`next_code`](Self::next_code), else `123456`) and a `radar_auth_attempt_id`; for an unknown email it first creates the user, unverified, as WorkOS does while sign-up is on |
 /// | `POST /user_management/authenticate`, magic-auth and email-verification grants | the right code signs in; the magic grant verifies an [`unverified`](crate::store::Profile::unverified) user's email, as on WorkOS, and answers `404 entity_not_found` for an email without a user. 3 wrong codes are allowed, then `one_time_code_too_many_attempts` until a new code; a used code is `one_time_code_previously_used` |
 /// | `GET /user_management/email_verification/{id}` | the verification, with its `user_id` and code |
 /// | `POST /user_management/users/{id}/email_verification/send` | a new verification (new ID, new code) the same pending token accepts; the old ID still reads its old code |
 /// | `POST /user_management/password_reset` (`signin`) | `201` with a token for a known email (see `last_password_reset`), `404 entity_not_found` for an unknown one |
-/// | `POST /user_management/password_reset/confirm` (`signin`) | the user, its email verified and every session ended (their refresh tokens answer `400 invalid_grant`); a token works once, else `404 password_reset_token_not_found`; the password `"weak"` is `400 password_reset_error` |
+/// | `POST /user_management/password_reset/confirm` (`signin`) | the user, the new password set for the password grant, its email verified and every session ended (their refresh tokens answer `400 invalid_grant`); a token works once, else `404 password_reset_token_not_found`; the password `"weak"` is `400 password_reset_error` |
 /// | `POST /user_management/users/{id}/auth_factors`, `POST /auth/factors/{id}/challenge` | a TOTP factor (with its QR code and a challenge; see [`totp_factors`](Self::totp_factors)), a challenge |
 /// | `POST /user_management/authenticate`, mfa-totp grant | for a pending token from [`Continue::TwoFactor`] or [`Continue::TwoFactorEnrol`] and one of its user's challenges: `123456` signs in (through the user's [`organizations`](Self::organizations)); 3 wrong codes are allowed, then `one_time_code_too_many_attempts` |
 /// | `POST /user_management/authenticate`, radar-email-challenge grant | for a pending token and challenge from [`Continue::Radar`]: the emailed code ([`last_radar_code`](Self::last_radar_code)) signs in (through the user's [`organizations`](Self::organizations)); 3 wrong codes are allowed, then `one_time_code_too_many_attempts` |
-/// | `POST /user_management/users` | a new user (`email_verified` as sent) with `radar_auth_attempt_id`; `400 user_creation_error` (`email_not_available`) for a taken email, `422 invalid_request_parameters` for one without `@`, `400 password_strength_error` for the password `"weak"` |
+/// | `POST /user_management/users` | a new user (`email_verified` as sent) with `radar_auth_attempt_id`, and its `password`, or its `password_hash` and `password_hash_type` (see [`password_of`](Self::password_of), [`password_hash_of`](Self::password_hash_of)); `400 user_creation_error` (`email_not_available`) for a taken email, `422 invalid_request_parameters` for one without `@`, `400 password_strength_error` for the password `"weak"` |
 /// | `GET /user_management/users?email=` | the users with that email (any case) |
-/// | `PUT /user_management/users/{id}` | sets the password (`"weak"` is refused as above), names and `email_verified` |
+/// | `PUT /user_management/users/{id}` | sets the password or `password_hash` (`"weak"` is refused as above), names and `email_verified` |
 /// | `GET /user_management/invitations/by_token/{token}` | an invitation from [`invite`](Self::invite) or [`invite_to`](Self::invite_to) (`pending`, then `accepted`), or `404` |
 /// | a password or magic-auth grant with `invitation_token` | accepts the invitation: its membership and role (the token's `org_id` and `role` claims), and a verified email unless [`stale_invitations`](Self::stale_invitations) |
 /// | anything else | `404` |
@@ -123,8 +124,8 @@ struct State {
     codes: signin::Codes,
     /// Organizations, and the continuations a code exchange or a selection answers with.
     orgs: orgs::Orgs,
-    /// Passwords by WorkOS user ID, for the password grant.
-    passwords: HashMap<String, String>,
+    /// Passwords (or imported hashes) by WorkOS user ID, for the password grant.
+    passwords: HashMap<String, users::Credential>,
     /// TOTP factors and challenges.
     mfa: mfa::Mfa,
     /// Invitations, and their memberships' roles.
@@ -181,7 +182,9 @@ impl FakeWorkos {
     pub fn user_with_password(self, profile: Profile, password: impl Into<String>) -> Self {
         let workos_id = profile.workos_id.clone();
         let fake = self.user(profile);
-        fake.state().passwords.insert(workos_id, password.into());
+        fake.state()
+            .passwords
+            .insert(workos_id, users::Credential::Plain(password.into()));
         fake
     }
 

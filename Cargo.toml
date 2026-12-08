@@ -50,7 +50,7 @@ webhooks = []
 signin = ["session-laravel"]
 
 # The test kit: token minting, an in-process fake WorkOS, acting helpers.
-testing = ["store-memory", "dep:jsonwebtoken", "tokio/time"]
+testing = ["store-memory", "dep:jsonwebtoken", "dep:bcrypt", "tokio/time"]
 
 [dependencies]
 laravel-rust = { version = "=0.2.0", default-features = false }
@@ -72,12 +72,17 @@ sha2 = "0.11"
 tracing = "0.1"
 # `testing` only: mints RS256 test tokens. Same copy workos pins (Cargo can't hold two 10.x).
 jsonwebtoken = { version = "=10.3.0", default-features = false, features = ["aws_lc_rs", "use_pem"], optional = true }
+# `testing` only: the fake checks a bcrypt `password_hash` a user was imported with (the
+# framework's own copy; its `laravel::hash::check` is async, the fake's routing isn't).
+bcrypt = { version = "0.19", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
 futures-util = "0.3"
 # `tests/live_signin.rs`: TOTP codes for the live run (already in the lock through the SDK).
 sha1 = "0.11"
+# `tests/fake_passwords.rs`: a Laravel `$2y$` hash to import.
+bcrypt = "0.19"
 
 [package.metadata.docs.rs]
 features = [
