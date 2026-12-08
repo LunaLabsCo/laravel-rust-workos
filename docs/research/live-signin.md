@@ -30,6 +30,8 @@ WORKOS_LIVE_API_KEY=… WORKOS_LIVE_CLIENT_ID=… WORKOS_LIVE_RUN=r2 \
 
 `z99_sweep` runs last and deletes what the run created. `x01` and `x02` each wait 11 minutes.
 
+The last run (`r3`, 2026-12-08, on the tree rebased onto C9) passed 20 of 21. Staging stopped requiring MFA during it: `h01` still enrolled at 18:23, but by 18:34 `x01` signed in after `verify-email` alone and `x02`'s password grant signed in at once, so `x02` failed at its first step (`two-factor-enrol`). The expired-challenge fix it covers was measured in `r2`, and the code hasn't changed since. With MFA optional, `b01`, `b02`, `b05` and `x02` need a user with a factor or MFA required again.
+
 ## Findings that changed code
 
 1. **A reset's answer has the user as it was before the reset.** `POST /user_management/password_reset/confirm` answers `{user}` with `email_verified: false` for an unverified user, yet `GET /users/{id}` reads `true` at once, and the next password grant skips verification. `signin::reset_password` returned that stale user, so its `Profile` said "unverified" right after WorkOS verified the address.
