@@ -7,7 +7,7 @@ use crate::session::LoginState;
 /// exchanges the code with PKCE (passing `ip_address`/`user_agent`), syncs the user into the store,
 /// logs them in, stores the [`TokenSet`](crate::session::TokenSet), dispatches
 /// [`SignedIn`](crate::events::SignedIn) (and [`UserRegistered`](crate::events::UserRegistered)
-/// for a new user), then redirects to the previous URL or `WORKOS_HOME`.
+/// for a new user), then redirects to the intended URL, the previous URL, or `WORKOS_HOME` (see the login route).
 ///
 /// Errors: a missing, stale or wrong `state` is a `403` (PHP's `abort(403)`); a callback `error`
 /// (the user cancelled) or a code WorkOS rejects is a `400`; a WorkOS failure on our side (bad API
@@ -82,6 +82,8 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
     let user = login.sign_in(&parts, &profile).await?;
     // After the login, which regenerated the session ID (PHP regenerates after storing them).
     session.put(SESSION_KEY, &tokens);
+    // The login used the intended URL (if any); forget it, like `Redirect::intended`.
+    session.forget(super::login::INTENDED_KEY);
 
     laravel::event::dispatch(SignedIn {
         workos_id: profile.workos_id.clone(),

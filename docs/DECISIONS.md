@@ -104,7 +104,24 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
 - **`jsonwebtoken` stays `=10.3.0`:** `workos =3.7.0` pins `jsonwebtoken = "=10.3.0"` exactly, and Cargo can't hold
   two semver-compatible 10.x copies, so 10.4.0 needs a workos release.
 
-## Ludus store-model integration fixes (2026-12-08)
+## Where the callback lands (2026-12-08)
+- **Deviation from PHP's `URL::previous()`.** Ludus users landed on
+  `/.well-known/appspecific/com.chrome.devtools.json` after login: Chrome DevTools requests it in the background, the
+  app's `fallback(|| abort(404))` matches it, and the framework's session middleware records any `GET` to a matched
+  route (fallback included) as the previous URL. Laravel PHP's `StartSession` does the same, so PHP laravel/workos has
+  the same bug. Following PHP gives a broken result here, so we don't.
+- **The intended URL wins.** `/workos/login` reads Laravel's `url.intended` (set when `Authenticate` sends a guest to
+  log in) with `get`, not `pull`, so a reload of the login page or Back from AuthKit keeps it; the callback `forget`s
+  it after a sign-in, like `Redirect::intended`. Like Laravel, an intended URL left by an abandoned login still wins
+  over the previous URL at a later, voluntary login; accepted. The key is a crate-private constant upstream, so we
+  name it (FW-16).
+- **Then the previous URL, filtered** (`landing_page`, `src/routes/login.rs`): same origin, not the root, not our
+  routes, not `/login`, not under `/.well-known/`, and not a last path segment with an asset or data extension
+  (`NOT_A_PAGE`: `json`, `js`, `css`, `map`, `ico`, images, fonts, `txt`, `xml`, `webmanifest`). A dot elsewhere in the
+  path (`/users/jane.doe`) is fine. The intended URL goes through the same filter.
+- **`/login` is a convention, not a lookup**: the framework's marked login page (`Pages::login`) is `pub(crate)`, so
+  the crate can't find an app's own login page's path (FW-16). Our own login route is skipped as one of our routes.
+
 - **A logged-in user without a WorkOS session gets `403` from the `Member<U>` extractor**, JSON or not; a guest still
   gets `unauthenticated()` (login redirect, or `401`). Laravel's convention: `401` means not authenticated, and a
   password user is; a `401` would also send a logged-in browser to the login page. PHP has no equivalent (its

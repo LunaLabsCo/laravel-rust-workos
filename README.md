@@ -175,7 +175,7 @@ You get these routes, in the `web` group:
 | GET | `/workos/callback` | `laravel_workos::routes::callback` |
 | POST | `/workos/logout` | `laravel_workos::routes::logout` (CSRF-protected, like any `web` POST) |
 
-Guests that hit an `Authenticate` route are sent to the app's login page: `/workos/login` with `with_workos`, unless the app marks its own. After the callback the user lands on the page they came from (same origin only), or on `WORKOS_HOME`. Logout ends the local session and then redirects to WorkOS's logout URL, which ends the WorkOS session and returns to `WORKOS_LOGOUT_REDIRECT`.
+Guests that hit an `Authenticate` route are sent to the app's login page: `/workos/login` with `with_workos`, unless the app marks its own. After the callback the user lands on the page they tried to visit before `Authenticate` sent them to log in (Laravel's intended URL), else on the page they came from, else on `WORKOS_HOME`. Either page must be on the app's origin and look like a page the user meant: the callback skips the app root, our own routes, `/login`, anything under `/.well-known/` (such as the JSON Chrome DevTools requests in the background) and paths ending in an asset or data extension (`.json`, `.js`, `.css`, `.map`, `.ico`, `.png`, `.svg` and the like). Logout ends the local session and then redirects to WorkOS's logout URL, which ends the WorkOS session and returns to `WORKOS_LOGOUT_REDIRECT`.
 
 ### Configuration
 
@@ -190,7 +190,7 @@ Every setting is read from the environment. You can also change the `WorkosConfi
 | `WORKOS_ROUTES` | `true` | `false` registers none of our routes |
 | `WORKOS_PREFIX` | `/workos` | Route prefix |
 | `WORKOS_MARK_LOGIN_PAGE` | `true` | Mark our login route as the app's login page. It only has an effect with `with_workos` (or `laravel_workos::auth`, or `auth::mark_login_page`) **and** our routes registered. It does nothing in the provider-only setup, with `WORKOS_ROUTES=false`, or when the app already marks its own login page with `#[auth::page(login)]` (the app's wins). Set `false` when the app marks its page in a `with_auth` after `with_workos`, which would clash |
-| `WORKOS_HOME` | `/` | Where the callback lands when there is no previous page |
+| `WORKOS_HOME` | `/` | Where the callback lands when there is no intended or previous page |
 | `WORKOS_LOGOUT_REDIRECT` | none (WorkOS's dashboard default) | The `return_to` for WorkOS's logout URL |
 | `WORKOS_USER_CACHE_TTL` | `300` | Seconds `WorkosApiStore` caches a user |
 | `WORKOS_WEBHOOK_SECRET` | none | `webhooks` (v0.2): read and validated, unused in 0.1 |
@@ -377,7 +377,7 @@ These are deliberate deviations from the PHP package:
 - **The session middleware covers the whole `web` group.** PHP's `ValidateSessionWithWorkOS` is opt-in per route. Because ours runs everywhere, a session without WorkOS tokens (a guest, or a user signed in another way) passes through instead of being logged out.
 - **Roles and permissions reach policies through `Member<U>`.** PHP has no roles support. The claims come only from the access token, as in PHP. There is no organization switching and no `RequireOrganization` middleware: the organization is optional, and each policy decides.
 - **Refresh is single-flight per refresh token, within a process.** PHP refreshes in each request independently, and since WorkOS refresh tokens are single-use, two concurrent refreshes would likely log one request out; here they share one WorkOS call.
-- **The callback only returns to a same-origin previous URL.** It also never returns to the app root or to our own routes, which would loop. PHP redirects to `URL::previous()` unchecked.
+- **The callback returns to the intended URL first, then to a previous URL that looks like a page.** PHP redirects to `URL::previous()` unchecked. The session records any `GET` to a matched route as the previous URL, the app's fallback route included, so after a background request (Chrome DevTools fetches `/.well-known/appspecific/com.chrome.devtools.json`) PHP sends the user to a 404 or a JSON file. Here both URLs must be same-origin, and the callback skips the app root, our own routes, `/login`, `/.well-known/` and asset or data paths, landing on `WORKOS_HOME` instead.
 - **A failed refresh that expects JSON gets a `401`.** Other requests are redirected to `/`, like PHP.
 - **A guest authorizing against `Member<U>` gets `403`, not `500`.** This applies on `web` routes only, where our middleware runs.
 - **A logged-in user without a WorkOS session gets `403` from the `Member<U>` extractor.** That covers a password user next to `ModelStore`. PHP's `ValidateSessionWithWorkOS` logs such a session out and redirects to `/`; ours can't, because it runs on the whole `web` group (see above). A guest gets the login redirect, or `401` for JSON.
