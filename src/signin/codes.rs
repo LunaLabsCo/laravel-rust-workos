@@ -30,7 +30,7 @@ use crate::error::Error;
 /// - Right code: signed in ([`Outcome::SignedIn`], to the `return_to` of the call that started
 ///   the sign-in, else the intended URL), or the next step ([`Outcome::Pending`]: TOTP, an
 ///   organization).
-/// - Wrong or expired code: [`SignInError::InvalidCode`]. The [`MAX_FAILURES`]th (3, as WorkOS
+/// - Wrong or expired code: [`SignInError::InvalidCode`]. The third (as WorkOS
 ///   locks after 3) ends the sign-in: [`SignInError::TooManyAttempts`].
 /// - Nothing pending on this step, or WorkOS no longer knows it: [`SignInError::PendingExpired`].
 ///
@@ -128,7 +128,7 @@ impl IntoFuture for CodeSignIn {
 }
 
 /// A grant's result on `state`'s step: signed in, the next step, or the error. A wrong code
-/// counts; the [`MAX_FAILURES`]th, WorkOS's own lock, or a dead pending token forgets the state.
+/// counts; the third, WorkOS's own lock, or a dead pending token forgets the state.
 pub(super) async fn answer(
     request: Request,
     session: &Session,

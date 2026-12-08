@@ -148,7 +148,13 @@ fn matrix(list_only: bool) -> ExitCode {
         if list_only {
             continue;
         }
-        let output = match Command::new(&cargo).args(&row.args).output() {
+        let mut command = Command::new(&cargo);
+        command.args(&row.args);
+        if row.args.first() == Some(&"doc") {
+            // As CI's docs job: broken or private intra-doc links fail.
+            command.env("RUSTDOCFLAGS", "-D warnings");
+        }
+        let output = match command.output() {
             Ok(output) => output,
             Err(error) => {
                 eprintln!("    could not run cargo: {error}");
