@@ -44,7 +44,13 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
     })?;
     let config = super::config();
     let hint = |key: &str| super::query(&request, key).filter(|value| !value.is_empty());
-    let authorize = Authorize::from_query(&hint, &config)?;
+    #[cfg_attr(not(feature = "signin"), allow(unused_mut))]
+    let mut authorize = Authorize::from_query(&hint, &config)?;
+    #[cfg(feature = "signin")]
+    {
+        authorize.invitation =
+            carried_invitation(&request, authorize.invitation_token.as_deref()).await;
+    }
     let origin = request.origin();
     let previous_url = return_url(
         session.get::<String>(INTENDED_KEY).as_deref(),
@@ -69,6 +75,10 @@ pub(crate) struct Authorize {
     /// A WorkOS invitation to accept (`signin` with `WORKOS_SIGNIN_INVITATIONS`). The SDK's PKCE
     /// helper has no such field, so it is appended to the URL.
     pub(crate) invitation_token: Option<String>,
+    /// The invitation behind `invitation_token`, looked up for the callback's
+    /// [`InvitationAccepted`](crate::signin::InvitationAccepted).
+    #[cfg(feature = "signin")]
+    pub(crate) invitation: Option<crate::signin::Invitation>,
 }
 
 impl Authorize {
@@ -180,14 +190,14 @@ const AUTHKIT: &str = "authkit";
 pub(crate) async fn start(
     session: &laravel::session::Session,
     config: &WorkosConfig,
-    authorize: Authorize,
+    #[cfg_attr(not(feature = "signin"), allow(unused_mut))] mut authorize: Authorize,
     previous_url: Option<String>,
 ) -> laravel::Result<String> {
     use crate::session::{LOGIN_STATE_KEY, LoginState};
 
     let workos = laravel::resolve::<Workos>().await?;
     #[cfg(feature = "signin")]
-    let invitation = carried_invitation(authorize.invitation_token.as_deref()).await;
+    let invitation = authorize.invitation.take();
     let pkce = authorization_url(config, &workos, authorize)?;
     session.put(
         LOGIN_STATE_KEY,
@@ -203,15 +213,37 @@ pub(crate) async fn start(
 }
 
 /// The pending invitation behind the login's `invitation_token`, for the callback's
-/// [`InvitationAccepted`](crate::signin::InvitationAccepted). A token that doesn't look up (unknown,
-/// no longer pending, or WorkOS failing) still goes to WorkOS, as without the lookup: AuthKit or the
-/// provider decides, and the callback dispatches nothing for it.
+/// [`InvitationAccepted`](crate::signin::InvitationAccepted). The lookup is a WorkOS call a guest
+/// can trigger, so it is limited to six a minute per IP; over that, nothing is looked up. A token
+/// that isn't looked up, or doesn't look up (unknown, no longer pending, WorkOS failing), still
+/// goes to WorkOS, as without the lookup: AuthKit or the provider decides, and the callback
+/// dispatches nothing for it.
 #[cfg(all(feature = "session-laravel", feature = "signin"))]
-async fn carried_invitation(token: Option<&str>) -> Option<crate::signin::Invitation> {
-    match crate::signin::invitation(token?).await {
+async fn carried_invitation(
+    request: &Request,
+    token: Option<&str>,
+) -> Option<crate::signin::Invitation> {
+    use laravel::rate_limit::{self, Limit};
+
+    let token = token?;
+    let key = format!("workos:invitation:{}", request.ip());
+    if !matches!(
+        rate_limit::attempt(&key, Limit::per_minute(6)).await,
+        Ok(Ok(_))
+    ) {
+        tracing::debug!(
+            "too many invitation lookups from this IP; the token goes to WorkOS unchecked"
+        );
+        return None;
+    }
+    match crate::signin::invitation(token).await {
         Ok(invitation) => Some(invitation),
+        Err(crate::signin::SignInError::InvalidInvitation) => {
+            tracing::debug!("the login's invitation_token isn't a pending invitation");
+            None
+        }
         Err(error) => {
-            tracing::warn!(%error, "the login's invitation_token didn't look up; it goes to WorkOS unchecked");
+            tracing::warn!(%error, "the login's invitation_token couldn't be looked up; it goes to WorkOS unchecked");
             None
         }
     }

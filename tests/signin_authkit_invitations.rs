@@ -176,3 +176,21 @@ async fn without_invitations_the_login_looks_nothing_up(app: Application) {
     signed_in.assert_authenticated();
     assert!(events.dispatched::<InvitationAccepted>().is_empty());
 }
+
+#[laravel::test(app = create)]
+async fn lookups_are_limited_per_ip_and_the_token_still_goes_through(app: Application) {
+    let fake = FakeWorkos::current().await;
+    let token = fake.invite(INVITEE);
+    for _ in 0..7 {
+        let login = app
+            .get(format!("/workos/login?invitation_token={token}"))
+            .await;
+        let location = login.header("location").expect("a redirect to AuthKit");
+        assert!(
+            location.contains(&format!("invitation_token={token}")),
+            "{location}"
+        );
+    }
+    // Six a minute per IP: the seventh login looks nothing up.
+    assert_eq!(lookups(&fake), 6);
+}
