@@ -11,7 +11,8 @@
 //! - [`props`]: the sign-in page's props, a stable contract;
 //! - [`SignInError`]: WorkOS's sign-in errors mapped to field errors;
 //! - [`SigninConfig`](crate::config::SigninConfig): the `WORKOS_SIGNIN_*` settings, checked at boot;
-//! - [`send_reset_link`] and [`reset_password`]: password reset.
+//! - [`send_reset_link`], [`create_password_reset`] (no request: a console command, a job) and
+//!   [`reset_password`]: password reset.
 //!
 //! **The library calls** sign in from the app's own handlers, and the routes are built on them.
 //! Each returns an [`Outcome`] (signed in, or the next step) or a [`SignInError`]:
@@ -73,7 +74,7 @@ pub use self::pending::{PENDING_KEY, PENDING_TTL, PendingSignIn, TotpEnrolment};
 pub use self::props::{AUTH_METHODS_FLASH, Methods, Props, props};
 pub use self::radar::{RadarSignIn, radar_challenge};
 pub use self::register::{Registration, register};
-pub use self::reset::{reset_password, send_reset_link};
+pub use self::reset::{PasswordReset, create_password_reset, reset_password, send_reset_link};
 pub use self::two_factor::{TwoFactorSignIn, two_factor};
 
 #[allow(
