@@ -77,6 +77,7 @@ pub fn register(
         last_name: None,
         invitation_token: None,
         email_verified: false,
+        signals_id: None,
         return_to: None,
     }
 }
@@ -91,6 +92,7 @@ pub struct Registration {
     last_name: Option<String>,
     invitation_token: Option<SecretString>,
     email_verified: bool,
+    signals_id: Option<String>,
     return_to: Option<String>,
 }
 
@@ -139,6 +141,15 @@ impl Registration {
         self
     }
 
+    /// The `signals_id` from Radar's browser package (`@workos-inc/radar`). It goes with
+    /// `create_user`, whose Radar attempt the grant then carries, as WorkOS's sign-up example
+    /// does; an invitation sign-up, which creates no user, sends it with the grant. A blank one is
+    /// left out.
+    pub fn signals_id(mut self, signals_id: impl Into<String>) -> Self {
+        self.signals_id = Some(signals_id.into()).filter(|id| !id.trim().is_empty());
+        self
+    }
+
     /// Where the user lands once signed in, now or after a pending step finishes on the crate's
     /// route, instead of the intended URL. A path, or a URL on this app's origin; another origin
     /// is a server error, never a redirect.
@@ -177,10 +188,17 @@ impl Registration {
         };
 
         let Self {
-            request, password, ..
+            request,
+            password,
+            signals_id,
+            ..
         } = self;
         let mut params = AuthenticateWithPasswordParams::new(email.clone(), password);
         params.invitation_token = invited.as_ref().map(|i| i.token.clone());
+        // Radar's attempt from `create_user` already carries the browser's signals.
+        if radar_auth_attempt_id.is_none() {
+            params.signals_id = signals_id;
+        }
         params.radar_auth_attempt_id = radar_auth_attempt_id;
         params.ip_address = Some(request.ip().to_string());
         params.user_agent = request.header("user-agent").map(str::to_owned);
@@ -217,6 +235,7 @@ impl Registration {
         body.email_verified = self.email_verified.then_some(true);
         body.ip_address = Some(self.request.ip().to_string());
         body.user_agent = self.request.header("user-agent").map(str::to_owned);
+        body.signals_id.clone_from(&self.signals_id);
         body.password = Some(Password::Plaintext {
             password: self.password.expose().to_owned(),
         });

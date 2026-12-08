@@ -23,6 +23,7 @@
 //! | [`send_magic_code`], [`magic_code`] (C3) | `POST {prefix}/magic-code`, `/magic-code/verify` |
 //! | [`select_organization`] (C7) | `POST {prefix}/organization` |
 //! | [`two_factor`] (C6) | `POST {prefix}/two-factor-challenge` |
+//! | [`radar_challenge`] (C8) | `POST {prefix}/radar-challenge` |
 //!
 //! `sso_required` and `organization_authentication_methods_required` come back as
 //! [`SignInError::SsoRequired`] and [`SignInError::AuthMethodsRequired`]; the routes follow them
@@ -31,8 +32,13 @@
 //! [`invitation`] looks up a WorkOS invitation for the app's invite page; `register`, `password`
 //! and `send_magic_code` accept its token (C4).
 //!
-//! `DELETE {prefix}/pending` forgets a pending sign-in ("use another account"). The other routes
-//! (Radar, …) come in the next units.
+//! **Radar** (C8): [`password`], [`register`] and [`send_magic_code`] take the `signals_id` of
+//! Radar's browser package, every call sends the visitor's IP and user agent, and
+//! `radar_auth_attempt_id` goes from `create_user` and `create_magic_auth` to the grant that
+//! follows. A blocked attempt (`policy_denied`) is [`SignInError::PolicyDenied`], a generic
+//! refusal.
+//!
+//! `DELETE {prefix}/pending` forgets a pending sign-in ("use another account").
 
 // The crate-internal halves (classify, the pending store) are for the routes of C2–C8.
 #![allow(dead_code, reason = "the sign-in routes (C2–C8) call these")]
@@ -48,6 +54,7 @@ mod outcome;
 mod password;
 mod pending;
 mod props;
+mod radar;
 mod register;
 mod reset;
 mod two_factor;
@@ -62,6 +69,7 @@ pub use self::outcome::{Done, Next, Outcome};
 pub use self::password::{PasswordSignIn, password};
 pub use self::pending::{PENDING_KEY, PENDING_TTL, PendingSignIn, TotpEnrolment};
 pub use self::props::{AUTH_METHODS_FLASH, Methods, Props, props};
+pub use self::radar::{RadarSignIn, radar_challenge};
 pub use self::register::{Registration, register};
 pub use self::reset::{reset_password, send_reset_link};
 pub use self::two_factor::{TwoFactorSignIn, two_factor};

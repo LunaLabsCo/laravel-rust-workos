@@ -23,10 +23,12 @@ pub struct Register {
     last_name: Option<String>,
     /// A WorkOS invitation to accept (with `WORKOS_SIGNIN_INVITATIONS=true`).
     invitation_token: Option<String>,
+    /// The `signals_id` from Radar's browser package, passed through to WorkOS (C8).
+    signals_id: Option<String>,
 }
 
 /// `POST {prefix}/register` (`email`, `password`, `password_confirmation`, `first_name?`,
-/// `last_name?`, `invitation_token?`): sign-up, then sign-in ([`signin::register`]).
+/// `last_name?`, `invitation_token?`, `signals_id?`): sign-up, then sign-in ([`signin::register`]).
 ///
 /// - **Off by default.** Registered with `WORKOS_SIGNIN_REGISTER=true`, or with
 ///   `WORKOS_SIGNIN_INVITATIONS=true` for invitation sign-up only: then a request without an
@@ -71,6 +73,9 @@ pub async fn sign_up(input: ValidRequest<Register>) -> laravel::Result<Response>
     }
     if let Some(token) = invitation_token {
         registration = registration.invitation_token(token);
+    }
+    if let Some(signals_id) = input.signals_id {
+        registration = registration.signals_id(signals_id);
     }
     let result = registration.await;
     let created = asks.json && matches!(result, Ok(Outcome::SignedIn(_)));

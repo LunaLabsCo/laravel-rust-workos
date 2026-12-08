@@ -49,6 +49,7 @@ pub fn password(
         email: email.into(),
         password: SecretString::from(password.as_ref().to_owned()),
         invitation_token: None,
+        signals_id: None,
         return_to: None,
     }
 }
@@ -60,6 +61,7 @@ pub struct PasswordSignIn {
     email: String,
     password: SecretString,
     invitation_token: Option<SecretString>,
+    signals_id: Option<String>,
     return_to: Option<String>,
 }
 
@@ -82,6 +84,13 @@ impl PasswordSignIn {
         self
     }
 
+    /// The `signals_id` from Radar's browser package (`@workos-inc/radar`), sent with the grant so
+    /// Radar ties the browser's signals to this attempt. A blank one is left out.
+    pub fn signals_id(mut self, signals_id: impl Into<String>) -> Self {
+        self.signals_id = Some(signals_id.into()).filter(|id| !id.trim().is_empty());
+        self
+    }
+
     /// Where the user lands once signed in, now or after a pending step finishes on the crate's
     /// route, instead of the intended URL. A path, or a URL on this app's origin; another origin
     /// is a server error, never a redirect.
@@ -96,6 +105,7 @@ impl PasswordSignIn {
             email,
             password,
             invitation_token,
+            signals_id,
             return_to,
         } = self;
         let session = outcome::session_of(&request)?;
@@ -115,6 +125,7 @@ impl PasswordSignIn {
         };
         let mut params = AuthenticateWithPasswordParams::new(email.clone(), password);
         params.invitation_token = invited.as_ref().map(|i| i.token.clone());
+        params.signals_id = signals_id;
         params.ip_address = Some(request.ip().to_string());
         params.user_agent = request.header("user-agent").map(str::to_owned);
         let answer = workos

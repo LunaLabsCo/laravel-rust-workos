@@ -50,14 +50,14 @@ pub(super) struct Codes {
 }
 
 #[derive(Debug)]
-struct Attempts {
-    code: String,
+pub(super) struct Attempts {
+    pub(super) code: String,
     wrong: u8,
     used: bool,
 }
 
 impl Attempts {
-    fn new(code: String) -> Self {
+    pub(super) fn new(code: String) -> Self {
         Self {
             code,
             wrong: 0,
@@ -66,7 +66,7 @@ impl Attempts {
     }
 
     /// Checks `given`: `Ok` once, else WorkOS's error code.
-    fn check(&mut self, given: &str) -> Result<(), &'static str> {
+    pub(super) fn check(&mut self, given: &str) -> Result<(), &'static str> {
         if self.wrong > WRONG_CODES_ALLOWED {
             return Err("one_time_code_too_many_attempts");
         }
@@ -102,7 +102,7 @@ struct Pending {
 }
 
 impl Codes {
-    fn code(&mut self) -> String {
+    pub(super) fn code(&mut self) -> String {
         self.next
             .pop_front()
             .unwrap_or_else(|| DEFAULT_CODE.to_owned())
@@ -308,6 +308,8 @@ fn magic_auth(state: &mut State, body: Option<&Value>) -> (StatusCode, Value) {
             "created_at": TIMESTAMP,
             "updated_at": TIMESTAMP,
             "code": code,
+            // Radar's attempt, for the code's grant (C8).
+            "radar_auth_attempt_id": format!("radar_auth_attempt_{id}"),
         }),
     )
 }
@@ -343,7 +345,7 @@ fn resend(state: &mut State, user_id: &str) -> (StatusCode, Value) {
     (StatusCode::OK, json!({ "user": user_json(&user) }))
 }
 
-fn code_error(code: &str) -> (StatusCode, Value) {
+pub(super) fn code_error(code: &str) -> (StatusCode, Value) {
     let message = match code {
         "one_time_code_too_many_attempts" => "Too many attempts.",
         "one_time_code_previously_used" => "The code has already been used.",

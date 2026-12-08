@@ -10,6 +10,7 @@
 //! | POST | `/workos/reset-password` | [`reset_password`] (`signin`) |
 //! | POST | `/workos/organization` | [`select_organization`] (`signin` feature) |
 //! | POST | `/workos/two-factor-challenge` | [`two_factor_challenge`] (`signin` feature) |
+//! | POST | `/workos/radar-challenge` | [`radar_challenge`] (`signin` feature) |
 //! | POST | `/workos/register` | [`sign_up`] (`signin`, off by default) |
 //!
 //! With the `signin` feature, the custom sign-in routes (`POST {prefix}/login`, the code steps,
@@ -49,6 +50,9 @@ pub use self::callback::callback;
 pub(crate) use self::login::INTENDED_KEY;
 pub use self::login::login;
 pub use self::logout::logout;
+#[cfg(feature = "signin")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+pub use self::signin::radar_challenge;
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
 pub use self::signin::two_factor_challenge;

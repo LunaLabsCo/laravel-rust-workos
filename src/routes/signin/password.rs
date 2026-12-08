@@ -21,6 +21,8 @@ struct Login {
     password: Password,
     /// A WorkOS invitation to accept (with `WORKOS_SIGNIN_INVITATIONS=true`; ignored otherwise).
     invitation_token: Option<String>,
+    /// The `signals_id` from Radar's browser package, passed through to WorkOS (C8).
+    signals_id: Option<String>,
 }
 
 /// `POST {prefix}/login` (`signin` feature, `WORKOS_SIGNIN_PASSWORD`): password sign-in, Breeze's
@@ -35,6 +37,9 @@ struct Login {
 ///   match our records."` (`auth.failed`).
 /// - With `WORKOS_SIGNIN_INVITATIONS=true`, an `invitation_token` is checked (pending, for this
 ///   email) and accepted at the grant ([`signin::PasswordSignIn::invitation_token`]).
+/// - A `signals_id` from Radar's browser package goes to WorkOS with the grant. A Radar block
+///   (`policy_denied`) is the login page with "We couldn't sign you in. Please contact
+///   support."; it doesn't count as a failed attempt.
 /// - Success redirects to the intended URL, else `WORKOS_HOME`; a step redirects to its page. A
 ///   request that expects JSON gets `200 {"next": null, "redirect": …}` or `200 {"next": "<step>",
 ///   …props}`, and errors as `422 {message, errors}`.
@@ -63,6 +68,9 @@ pub async fn password_login(request: Request) -> laravel::Result<Response> {
         .filter(|token| crate::routes::config().signin.invitations && !token.is_empty())
     {
         sign_in = sign_in.invitation_token(token);
+    }
+    if let Some(signals_id) = input.signals_id {
+        sign_in = sign_in.signals_id(signals_id);
     }
     let result = sign_in.await;
     match &result {

@@ -47,6 +47,12 @@ impl PendingBuilder {
         self
     }
 
+    /// Sets the `radar_challenge_id` (step `radar`).
+    pub fn radar_challenge(mut self, id: impl Into<String>) -> Self {
+        self.state.radar_challenge_id = Some(id.into());
+        self
+    }
+
     /// Adds a TOTP factor.
     pub fn factor(mut self, id: impl Into<String>) -> Self {
         self.state.factors.push(Factor {

@@ -11,7 +11,7 @@ use laravel::config::Env;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::{Json, Request, Response};
 use laravel::testing::{MakesHttpRequests, TestRequest, TestResponse};
-use laravel_workos::signin::{self, PENDING_KEY, PendingSignIn, Props, Step};
+use laravel_workos::signin::{self, InvitationAccepted, PENDING_KEY, PendingSignIn, Props, Step};
 use laravel_workos::store::{MemoryStore, WorkosUser};
 use laravel_workos::testing::{Continue, FakeWorkos, PendingBuilder, TestWorkos, profile};
 use laravel_workos::{Member, WithWorkos};
@@ -104,6 +104,10 @@ fn builder(vars: &[(&str, &str)]) -> ApplicationBuilder {
 
 fn create() -> Application {
     builder(&[]).create()
+}
+
+fn create_with_invitations() -> Application {
+    builder(&[("WORKOS_SIGNIN_INVITATIONS", "true")]).create()
 }
 
 /// A same-origin form post.
@@ -538,6 +542,44 @@ async fn the_library_call_reports_a_wrong_code(app: Application) {
     post(&app, "/my/code")
         .await
         .assert_see("the pending sign-in expired; start again: true");
+}
+
+// Left uncovered by C4 (added in C8): an invitation accepted at a grant that stops at the TOTP
+// step fires `InvitationAccepted` once the code finishes the sign-in, not before.
+#[laravel::test(app = create_with_invitations)]
+async fn an_invitation_that_stops_at_the_totp_step_is_accepted_after_the_code(app: Application) {
+    let events = laravel::event::fake();
+    let fake = FakeWorkos::current().await;
+    let token = fake.invite_to(ADA, "org_acme", "member");
+    fake.next_password_grant(Continue::TwoFactor);
+
+    let at = post(&app, "/workos/login")
+        .form([
+            ("email", ADA),
+            ("password", "secret"),
+            ("invitation_token", token.as_str()),
+        ])
+        .await;
+    at.assert_redirect_to(PAGE);
+    at.assert_guest();
+    assert_eq!(pending_of(&at)["invitation"]["id"], "invitation_fake_1");
+    assert!(events.dispatched::<InvitationAccepted>().is_empty());
+
+    let signed_in = code(&app, &at, CODE).await;
+    signed_in.assert_redirect_to("/");
+    let accepted = events.dispatched::<InvitationAccepted>();
+    assert_eq!(
+        accepted.len(),
+        1,
+        "after the code that finished the sign-in"
+    );
+    assert_eq!(accepted[0].invitation_id, "invitation_fake_1");
+    assert_eq!(accepted[0].organization_id.as_deref(), Some("org_acme"));
+    assert_eq!(accepted[0].workos_id, "user_ada");
+    app.get("/whoami")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_see("ada@example.net org_acme");
 }
 
 #[test]

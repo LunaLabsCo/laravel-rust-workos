@@ -200,6 +200,7 @@ pub fn send_magic_code(request: Request, email: impl Into<String>) -> MagicCodeR
         request,
         email: email.into(),
         invitation_token: None,
+        signals_id: None,
         return_to: None,
     }
 }
@@ -210,6 +211,7 @@ pub struct MagicCodeRequest {
     request: Request,
     email: String,
     invitation_token: Option<SecretString>,
+    signals_id: Option<String>,
     return_to: Option<String>,
 }
 
@@ -231,6 +233,14 @@ impl MagicCodeRequest {
         self
     }
 
+    /// The `signals_id` from Radar's browser package (`@workos-inc/radar`), sent with
+    /// `create_magic_auth`. The code's grant takes none: it carries Radar's attempt from the
+    /// send instead. A blank one is left out.
+    pub fn signals_id(mut self, signals_id: impl Into<String>) -> Self {
+        self.signals_id = Some(signals_id.into()).filter(|id| !id.trim().is_empty());
+        self
+    }
+
     /// Where the user lands once the code signs them in, instead of the intended URL. A path, or
     /// a URL on this app's origin; another origin is a server error.
     pub fn return_to(mut self, url: impl Into<String>) -> Self {
@@ -243,6 +253,7 @@ impl MagicCodeRequest {
             request,
             email,
             invitation_token,
+            signals_id,
             return_to,
         } = self;
         let session = outcome::session_of(&request)?;
@@ -264,7 +275,7 @@ impl MagicCodeRequest {
             ip_address: Some(request.ip().to_string()),
             user_agent: request.header("user-agent").map(str::to_owned),
             radar_auth_attempt_id: None,
-            signals_id: None,
+            signals_id,
             locale: config.signin.locale.as_deref().and_then(|l| l.parse().ok()),
         };
         let created = workos
@@ -320,7 +331,9 @@ impl IntoFuture for MagicCodeRequest {
 }
 
 /// Whether WorkOS refused this email (an unknown one, a disabled method, an address it rejects),
-/// which the visitor must not learn, rather than a throttle, an outage, or our bad API key.
+/// which the visitor must not learn, rather than a throttle, an outage, or our bad API key. A
+/// Radar block (`policy_denied`) is a refusal too (C8): a rule that fires only for existing
+/// accounts would otherwise tell them apart.
 fn is_refusal(error: &SignInError) -> bool {
     match error {
         SignInError::RateLimited { .. } => false,
