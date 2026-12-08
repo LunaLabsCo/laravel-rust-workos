@@ -32,7 +32,7 @@ Sources, all read on 2026-12-08:
      - a plain form gets a redirect, with flashed errors and old input;
      - JSON gets a `422 {message, errors}` or a `200 {next, …}`.
    - The app renders its own pages and reads the current step from a `PendingSignIn` extractor. The crate ships the props contract (a `Serialize` struct), not React components.
-2. **One pending state per browser session.** A WorkOS "continuation" error (`email_verification_required`, `mfa_challenge`, `mfa_enrollment`, `organization_selection_required`, `radar_email_challenge`) becomes a `PendingSignIn` under the session key `workos_pending`. It carries the `pending_authentication_token`, expires after 10 minutes, and is pulled on success.
+2. **One pending state per browser session.** A WorkOS "continuation" error (`email_verification_required`, `mfa_challenge`, `mfa_enrollment`, `organization_selection_required`, `radar_email_challenge`) becomes a `PendingSignIn` under the session key `workos_pending`. It carries the `pending_authentication_token`, expires after 15 minutes, and is pulled on success.
 3. **Every grant ends in the same tail as today's callback.** `AuthenticateResponse` → `Profile` → `SessionLogin::sign_in` (store sync, `UserRegistered`, guard login and session regenerate) → `TokenSet` in the session → `SignedIn`. That tail is extracted from `routes/callback.rs` into one function. `ModelStore`/`WorkosModel`, refresh and logout are unchanged.
 4. **OAuth and SSO buttons stay redirects.** They reuse `GET /workos/login`, which gains an allow-listed `provider` / `connection_id`, and the existing callback. The callback learns to turn a continuation error into the pending flow instead of a `400`.
 5. **Hosted and custom UI coexist.** Both can be on: the custom UI is a Cargo feature (`signin`) plus per-flow runtime switches. Sign-up is **off by default**, because `create_user` is an API-key call and the docs don't say the dashboard's "Sign up" toggle blocks it.
@@ -134,7 +134,7 @@ Sources, all read on 2026-12-08:
     The docs don't list the sign-in codes; these come from the spec.
 - **Gaps in the SDK:**
   - There is no `authenticate_with_email_completion` (see §5.9).
-  - Authenticate bodies send unset optionals as JSON `null` (`user_management.rs:1322`), so the fake must accept `null` values.
+  - Authenticate bodies send unset optionals as JSON `null` (`user_management.rs:1322`), so the fake must accept `null` values. **(C0)** WorkOS accepts them on the password, email-verification and organization-selection grants.
   - POSTs aren't retried without an idempotency key, which is fine for one-time codes.
 
 ### 1.3 Laravel Rust 0.2.0 [FW]
@@ -308,7 +308,7 @@ pub(crate) struct PendingState {
 - **Created** by any continuation error, from POST `/login`, `/register`, `/magic-code/verify`, `/organization` or the callback.
   - A new continuation replaces the old state: one pending sign-in per session.
   - **No `session.regenerate()` here.** It would rotate the CSRF token mid-flow, and a `fetch` client that read `<meta name="csrf-token">` would get a `419` on the code POST. Fixation protection comes from the final login's regenerate (as today). A fixated session at the pending step gains an attacker nothing without the one-time code.
-- **Expiry.** The state expires **10 minutes** after `created_at`. That matches the magic code and the authorization code, since WorkOS doesn't state the pending token's lifetime (the C0 spike measures it).
+- **Expiry.** The state expires **15 minutes** after `created_at`. **(C0)** WorkOS doesn't state the pending token's lifetime; the spike found it still working after 11 minutes, and verification codes and reset tokens last 15. A shorter limit would end sign-ins WorkOS still accepts. A magic code (10 minutes, per the docs) just fails at WorkOS with `invalid_one_time_code` once it's stale.
   - The framework has no per-value session TTL, so every read checks the age, and an expired state is forgotten.
   - WorkOS's `invalid_pending_authentication_token` has the same effect: forget the state, then redirect to the login page with `email => "Your sign-in expired. Please start again."`.
 - **Resumed** only by the step's own route, which checks that `step` matches (otherwise `409`, JSON, or a redirect to the right page).
@@ -409,7 +409,7 @@ Every grant call passes `ip_address = request.ip()` (honours `TRUSTED_PROXIES`) 
   - When WorkOS sends emails (the default), WorkOS has already sent the code.
   - When the app sends them (§7), the crate calls `get_email_verification(email_verification_id)` and dispatches `EmailVerificationCodeCreated { email, code, expires_at }` for the app's mailer.
 - **Code:** `authenticate_with_email_verification { code, pending_authentication_token }`.
-- **Resend:** `send_verification_email(user_id)`, the user ID read from `get_email_verification(email_verification_id)` (**(C0)** the continuation body has no `user`), throttled to 1 per 60 s per user (WorkOS: 3/60 s), with Fortify's `status = "verification-link-sent"`.
+- **Resend:** `send_verification_email(user_id)`, the user ID read from `get_email_verification(email_verification_id)` (**(C0)** the continuation body has no `user`), throttled to 1 per 60 s per user (WorkOS: 3/60 s), with Fortify's `status = "verification-link-sent"`. **(C0)** A resend restarts the pending state's 15 minutes (`created_at = now`): the old pending token accepts the new code (measured at 17 minutes, after the first code had expired).
 
 ### 5.5 Organization selection
 

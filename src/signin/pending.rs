@@ -20,9 +20,10 @@ use super::continuation::{Continuation, Factor, Organization, Step};
 /// The session key that holds the pending sign-in.
 pub const PENDING_KEY: &str = "workos_pending";
 
-/// How long a pending sign-in lasts. WorkOS documents no lifetime for the pending token; ten
-/// minutes matches its one-time codes (C0 spike: `docs/research/spike-signin.md`).
-pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long a pending sign-in lasts: 15 minutes, the lifetime of WorkOS's verification codes and
+/// reset tokens. The pending token itself still worked after 11 minutes (C0 spike:
+/// `docs/research/spike-signin.md`), so a shorter limit would end sign-ins WorkOS still accepts.
+pub const PENDING_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// Wrong codes before the pending state is forgotten. WorkOS itself refuses a pending sign-in
 /// after 3 (C0 spike), so a higher count would only show its `one_time_code_too_many_attempts`.
@@ -267,11 +268,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_state_expires_after_ten_minutes() {
+    fn a_pending_state_expires_after_fifteen_minutes() {
         let s = state(1_000);
-        assert_eq!(s.expires_at(), 1_600);
-        assert!(!s.is_expired(1_599));
-        assert!(s.is_expired(1_600));
+        assert_eq!(s.expires_at(), 1_900);
+        assert!(!s.is_expired(1_899));
+        assert!(s.is_expired(1_900));
     }
 
     #[test]

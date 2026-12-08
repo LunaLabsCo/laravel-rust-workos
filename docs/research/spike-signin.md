@@ -11,7 +11,7 @@ Each answer says **measured**, **needs dashboard** (a setting the thread can't c
 | Question | Answer | How |
 | --- | --- | --- |
 | HTTP status of the continuation bodies | **403** for `email_verification_required` and `organization_selection_required`. `sso_required` is **400**, OAuth-shaped (`error`, `error_description`, `email`, `connection_ids`). `mfa_*`, `radar_*` and `organization_authentication_methods_required`: needs dashboard (likely 403 like their siblings, not measured) | measured |
-| Pending-token lifetime | See [Pending-token lifetime](#pending-token-lifetime) | measured |
+| Pending-token lifetime | Outlives its 15-minute code; a resend revives it (17 min measured). See [Pending-token lifetime](#pending-token-lifetime) | measured |
 | A used pending token | `400 invalid_pending_authentication_token` ("has expired or is invalid"), after success too: single use | measured |
 | Verification-code lifetime | **15 minutes** (`expires_at - created_at` = 900 s) | measured |
 | Reset-token lifetime | **15 minutes** | measured |
@@ -34,7 +34,7 @@ Each answer says **measured**, **needs dashboard** (a setting the thread can't c
    3. the password grant with `invitation_token`: email verification is skipped (we were inside the 10-minute window the docs give; outside it, expect `email_verification_required`), and the invitation is accepted even if a continuation follows.
 
    Setting a password on an existing user is only safe because the invitation token proves the address. The crate must never do step 2 without step 1. (C4 changes; the design's §5.2 and §5.8 now say so.)
-2. **WorkOS locks a pending sign-in after 3 wrong codes**, not the 5 the design's own counter allowed. The crate forgets the state on `one_time_code_too_many_attempts`; its counter is lowered to 3 to match (§4.2).
+2. **WorkOS locks a pending sign-in after 3 wrong codes**, not the 5 the design's own counter allowed. The crate forgets the state on `one_time_code_too_many_attempts`, and its limit (`MAX_FAILURES`, enforced by the code routes in C3/C6) is 3 to match (§4.2).
 3. **Codes the design didn't list** (now in §6 and in `SignInError`):
    - `authentication_method_not_allowed` (`error`, 400): the method is off (Magic Auth here) → "This sign-in method isn't available.";
    - `too_many_requests` (429, `Retry-After: 600` on `magic_auth`) → the throttle message;
@@ -47,10 +47,22 @@ Each answer says **measured**, **needs dashboard** (a setting the thread can't c
 6. **A reset revokes the user's sessions** (measured): the old refresh token then gets `400 invalid_grant` "Session has already ended." The crate's `is_invalid_grant` already accepts 400 and 401.
 7. **The default password-reset URL** in the reset response points at the environment's hosted AuthKit domain (`*.authkit.app`), confirming §5.7's dashboard step.
 8. **This staging environment has an SSO connection that claims `example.com`.** Every `example.com` sign-in, even for an unknown email, answered `sso_required`. Tests against this environment need another domain (the spike used `example.net`).
+9. **The pending sign-in lasts as long as its code, 15 minutes, and a resend restarts it** (see below). `PENDING_TTL` is now 15 minutes, not 10.
 
 ## Pending-token lifetime
 
-_Filled in below when the probes finish._
+Five unverified users each got an `email_verification_required` pending token at the same moment. At each age, the probe sent a wrong code, then the right one:
+
+| Age | Wrong code | Right code |
+| --- | --- | --- |
+| 5 min | `invalid_one_time_code` | 200, signed in |
+| 11 min | `invalid_one_time_code` | 200, signed in |
+| 16 min | `one_time_code_expired` | `one_time_code_expired` |
+| 17 min, after a resend | | **200, signed in** with the old pending token and the new code |
+
+So the pending token outlives its code. What ends a sign-in is the code's 15 minutes, and a resend restarts them on the same token. (A dead token would answer `invalid_pending_authentication_token`; none did.) The token's absolute lifetime past 17 minutes wasn't measured: the 31- and 61-minute probes were stopped, since the crate doesn't depend on it. If WorkOS ends the token first, the step answers `invalid_pending_authentication_token`, which the crate maps to "start again" (`PendingExpired`).
+
+**What changed:** `PENDING_TTL` went from 10 to 15 minutes, matching the code; at 10 the crate would end sign-ins WorkOS still accepts. A resend sets `created_at = now` (§5.4). A magic code (10 minutes, per the docs) just fails at WorkOS once stale.
 
 ## Not measured (needs the dashboard or a preview)
 
@@ -76,4 +88,4 @@ For the staging environment the key belongs to (WorkOS dashboard, staging select
 
 ## Cleanup
 
-_Filled in below after the sweep._
+Done the same day. The sweep listed every user (all pages) and deleted each `c0-spike-*` one: 16 users, including the one the invitation created and the one on `example.com`. Each answered 200. The two spike organizations were deleted (202, then 404 on read). The invitation was already accepted, so revoking it answered `invite_not_pending`, as expected; it no longer appears in the invitation list, since its user and organization are gone. A final full listing found no `c0-spike-*` user. The environment's one other user was not touched.
