@@ -11,7 +11,7 @@
 use std::process::ExitCode;
 
 use laravel::Application;
-use laravel::auth::{Authenticate, Authenticated, policy};
+use laravel::auth::{Authenticate, Authenticated, Authorizable, policy};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::Request;
 use laravel_workos::prelude::*;
@@ -72,7 +72,11 @@ impl OrganizationPolicy {
 }
 
 /// `GET /orgs/{org}/projects`: `403` unless the policy allows it.
-async fn projects(request: Request) -> laravel::Result<String> {
+///
+/// Takes the `Member<WorkosUser>` extractor and calls `member.authorize(..)`, rather than
+/// `request.authorize::<Member<WorkosUser>, ..>`: a user without a WorkOS session gets the same
+/// `403` either way, but the framework logs an error for the latter (FW-14 upstream).
+async fn projects(member: Member<WorkosUser>, request: Request) -> laravel::Result<String> {
     let org = Organization {
         id: request
             .uri()
@@ -82,8 +86,8 @@ async fn projects(request: Request) -> laravel::Result<String> {
             .unwrap_or_default()
             .to_owned(),
     };
-    request
-        .authorize::<Member<WorkosUser>, _, _>(OrganizationPolicy::view_projects, &org)
+    member
+        .authorize(OrganizationPolicy::view_projects, &org)
         .await?;
     Ok(format!("projects of {}", org.id))
 }

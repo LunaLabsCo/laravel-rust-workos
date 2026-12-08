@@ -63,7 +63,12 @@ impl TestWorkos {
 
 /// A [`Profile`] for tests: verified email, no names or avatar, a fixed `updated_at`.
 ///
-/// `Profile` is `#[non_exhaustive]`; set more fields on the returned value.
+/// `Profile` is `#[non_exhaustive]`; set more fields on the returned value, or chain
+/// [`Profile::unverified`]:
+///
+/// ```ignore
+/// let mallory = profile("user_mallory", "taylor@example.com").unverified();
+/// ```
 pub fn profile(workos_id: impl Into<String>, email: impl Into<String>) -> Profile {
     Profile {
         workos_id: workos_id.into(),
@@ -73,6 +78,17 @@ pub fn profile(workos_id: impl Into<String>, email: impl Into<String>) -> Profil
         last_name: None,
         avatar_url: None,
         updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+    }
+}
+
+/// Builder methods for test profiles (`testing`).
+impl Profile {
+    /// The same profile with an email WorkOS hasn't verified (`email_verified = false`), such as
+    /// someone who added another person's email to their own WorkOS account.
+    #[must_use]
+    pub fn unverified(mut self) -> Self {
+        self.email_verified = false;
+        self
     }
 }
 

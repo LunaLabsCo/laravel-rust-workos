@@ -14,6 +14,8 @@ All notable changes to this crate are documented here. The format follows [Keep 
 - **`FakeWorkos::current()`:** the fake that `TestWorkos::install` put in the app, for test bodies (no `thread_local` needed).
 - **`laravel_workos::auth::mark_login_page`** is public, for apps that add only the provider and want our login route as their login page.
 - **`WorkosApiStore::lazy(ttl)`.**
+- **`Error::UserConflict` (`403`):** `ModelStore` refuses a first-time WorkOS user whose email (or another unique value) a local user already has and `find_existing` didn't link, such as an unverified email. It used to fail with the database's `500`.
+- **`Profile::unverified()`** (`testing`): `profile("user_01", "ada@example.com").unverified()`.
 
 ### Changed
 
@@ -22,6 +24,9 @@ All notable changes to this crate are documented here. The format follows [Keep 
 - **An app's own login page wins.** When the app marks its own login page before `with_workos` (as `#[auth::page(login)]` does), we don't mark ours, so a starter app no longer fails to boot over two login pages.
 - **`WorkosApiStore` resolves the WorkOS client only when it calls the API.** Guests on `Authenticate` routes, and an app's test suite without `WORKOS_*`, no longer fail with a missing credential. `WorkosApiStore::workos()` now returns `Option<&Workos>`.
 - **`TokenBuilder::role` / `MemberBuilder::role` also list the role in `roles`, and `roles(..)` sets an empty `role` to the first one**, so `role()`, `roles()` and `has_role()` agree.
+- **A `Member<U>` extractor answers `403` for a logged-in user without a WorkOS session** (a password user, or `acting_as(&user)`), JSON or not, instead of `401`. A guest still gets the login redirect or `401`. It never logs an error: it checks for a member before asking the framework.
+- **`WorkosModel::update_from_profile` has a default that does nothing.** PHP's updates the avatar; the README example still does.
+- The README's policy example and `examples/demo` use the `Member<U>` extractor and `member.authorize(..)` instead of `request.authorize::<Member<U>, ..>`, which makes the framework log an error for guests and password users before our middleware turns it into a `403` (FW-14).
 - `store-model` is no longer marked as not implemented. `ModelStore::apply` (webhook sync) still panics, like every store's, until `webhooks` lands.
 
 ### Fixed
@@ -29,6 +34,8 @@ All notable changes to this crate are documented here. The format follows [Keep 
 - `tests/db_store.rs`'s `another_store_does_not_get_the_users_migration` used sqlite whatever `DB_URL` said, which failed the Postgres and MySQL CI rows.
 
 ### Documented
+
+- The framework's `Authenticated<Member<U>>`, `Auth<Member<U>>` and `request.authorize::<Member<U>, ..>` log an `ERROR` for a guest or password user (FW-14 in `docs/UPSTREAM.md`); use the `Member<U>` extractor.
 
 - The two setups (new app vs. app with login), the boot check, password users and `Member<U>`, `WORKOS_MARK_LOGIN_PAGE`'s scope, `acting_as_member`, and that `SESSION_DRIVER=database` with `WorkosApiStore`/`MemoryStore` needs a string `sessions.user_id` on PostgreSQL and MySQL (with the migration).
 
