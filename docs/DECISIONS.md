@@ -146,4 +146,12 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
 - Design only: [`docs/design/custom-signin.md`](design/custom-signin.md). Nothing is built. Its §11 lists the decisions it
   makes without asking, and its §14 asks Q21–Q24 (WorkOS-outage policy, who sends ludus's emails, ludus invites vs WorkOS
   invitations, minors' accounts at WorkOS). Answers go here when they arrive.
+- **Answers (user, 2026-12-08)**, as the coordinator's Q31–Q34 (the design's Q21–Q24):
+  - **Outage (Q21 → B):** add an opt-in `WORKOS_REFRESH_OUTAGE=keep`: on a WorkOS 5xx or timeout during refresh, keep
+    the session and answer 503; a revoked session still logs out. The default stays PHP's (log out); ludus turns it on.
+  - **Emails (Q22 → A):** WorkOS sends the reset, verification and magic-code emails (pt-BR, custom email domain).
+    `WORKOS_EMAILS=app` is not needed for ludus; build it only if cheap.
+  - **Invites (Q23 → A):** ludus keeps its own invites; accepting one creates the WorkOS user already verified through
+    the library API.
+  - **Minors (Q24 → A):** accepted; covered by ludus's privacy terms and guardian consent. No local-password carve-out.
 - If accepted, W6's password reset folds into the design's unit C5 (one reset design, not two).
