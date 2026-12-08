@@ -140,3 +140,9 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
 - **Testing:** `Profile::unverified()` (only with `testing`).
 - **Builders' roles:** fixed by dadb990 and on `main`; ludus's path dependency includes it. A test through the real
   middleware (`a_tokens_role_reaches_roles`) now covers `TokenBuilder` and `MemberBuilder`.
+
+## Custom sign-in screens (proposed, 2026-12-08)
+- Design only: [`docs/design/custom-signin.md`](design/custom-signin.md). Nothing is built. Its §11 lists the decisions it
+  makes without asking, and its §14 asks Q21–Q24 (WorkOS-outage policy, who sends ludus's emails, ludus invites vs WorkOS
+  invitations, minors' accounts at WorkOS). Answers go here when they arrive.
+- If accepted, W6's password reset folds into the design's unit C5 (one reset design, not two).
