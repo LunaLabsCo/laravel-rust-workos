@@ -19,8 +19,12 @@ pub enum Continue {
     /// `403 email_verification_required`, with `email` and `email_verification_id` and no
     /// `user`, as WorkOS sends it.
     VerifyEmail,
-    /// `403 mfa_challenge` with one TOTP factor, `auth_factor_fake`.
+    /// `403 mfa_challenge` with one TOTP factor, `auth_factor_fake`. The TOTP grant takes
+    /// `123456` for it.
     TwoFactor,
+    /// `403 mfa_enrollment` with the `user`: the user must enrol a TOTP factor
+    /// (`POST /user_management/users/{id}/auth_factors`) and answer its challenge.
+    TwoFactorEnrol,
     /// `400 sso_required` (OAuth-shaped) naming these SSO connections.
     SsoRequired(Vec<String>),
     /// `403 organization_authentication_methods_required` with these methods, such as
@@ -99,6 +103,12 @@ pub(super) fn sign_in(state: &mut State, user: &str) -> (StatusCode, Value) {
     if let Some(answer) = state.orgs.password_grants.pop_front() {
         return state.continuation(user, &answer);
     }
+    memberships(state, user)
+}
+
+/// Tokens for `user` as WorkOS signs them in once every step is done: for their one organization
+/// (its `org_id` claim), or `organization_selection_required` for several.
+pub(super) fn memberships(state: &mut State, user: &str) -> (StatusCode, Value) {
     match state.orgs.organizations.get(user).map(Vec::as_slice) {
         Some([(organization, _)]) => {
             let token = TokenBuilder::new(user.to_owned()).org(organization.clone());
@@ -215,6 +225,18 @@ impl State {
                     }),
                 )
             }
+            Continue::TwoFactorEnrol => {
+                let token = self.pending_token(user);
+                (
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "code": "mfa_enrollment",
+                        "message": "The user must enroll in MFA to finish authenticating.",
+                        "pending_authentication_token": token,
+                        "user": user_json,
+                    }),
+                )
+            }
             Continue::SsoRequired(connection_ids) => (
                 StatusCode::BAD_REQUEST,
                 json!({
@@ -253,7 +275,17 @@ impl State {
     }
 }
 
-fn pending_expired() -> (StatusCode, Value) {
+/// The user a pending token the fake issued (and not yet used) belongs to.
+pub(super) fn pending_user(state: &State, token: &str) -> Option<String> {
+    state.orgs.pending.get(token).cloned()
+}
+
+/// Uses up a pending token: WorkOS's work once.
+pub(super) fn use_pending(state: &mut State, token: &str) {
+    state.orgs.pending.remove(token);
+}
+
+pub(super) fn pending_expired() -> (StatusCode, Value) {
     (
         StatusCode::BAD_REQUEST,
         json!({

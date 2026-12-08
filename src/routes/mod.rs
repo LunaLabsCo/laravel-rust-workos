@@ -9,6 +9,7 @@
 //! | POST | `/workos/forgot-password` | [`send_reset_link`] (`signin`) |
 //! | POST | `/workos/reset-password` | [`reset_password`] (`signin`) |
 //! | POST | `/workos/organization` | [`select_organization`] (`signin` feature) |
+//! | POST | `/workos/two-factor-challenge` | [`two_factor_challenge`] (`signin` feature) |
 //!
 //! With the `signin` feature, the custom sign-in routes (`POST {prefix}/login`, the code steps,
 //! `DELETE {prefix}/pending`, …) sit under `WORKOS_SIGNIN_PREFIX` (default: the same prefix);
@@ -47,6 +48,9 @@ pub use self::callback::callback;
 pub(crate) use self::login::INTENDED_KEY;
 pub use self::login::login;
 pub use self::logout::logout;
+#[cfg(feature = "signin")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+pub use self::signin::two_factor_challenge;
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
 pub use self::signin::{

@@ -10,6 +10,7 @@ use workos::transport::{
 
 use super::mint::TokenBuilder;
 
+mod mfa;
 mod orgs;
 mod signin;
 pub use self::orgs::Continue;
@@ -79,6 +80,8 @@ pub struct RecordedRequest {
 /// | `POST /user_management/users/{id}/email_verification/send` | a new code the same pending token accepts |
 /// | `POST /user_management/password_reset` (`signin`) | `201` with a token for a known email (see `last_password_reset`), `404 entity_not_found` for an unknown one |
 /// | `POST /user_management/password_reset/confirm` (`signin`) | the user, its email verified and every session ended (their refresh tokens answer `400 invalid_grant`); a token works once, else `404 password_reset_token_not_found`; the password `"weak"` is `422 password_strength_error` |
+/// | `POST /user_management/users/{id}/auth_factors`, `POST /auth/factors/{id}/challenge` | a TOTP factor (with its QR code and a challenge; see [`totp_factors`](Self::totp_factors)), a challenge |
+/// | `POST /user_management/authenticate`, mfa-totp grant | for a pending token from [`Continue::TwoFactor`] or [`Continue::TwoFactorEnrol`] and one of its user's challenges: `123456` signs in (through the user's [`organizations`](Self::organizations)); 3 wrong codes are allowed, then `one_time_code_too_many_attempts` |
 /// | anything else | `404` |
 ///
 /// [`reply_once`](Self::reply_once) answers the next request to a path with any status and body.
@@ -114,6 +117,8 @@ struct State {
     orgs: orgs::Orgs,
     /// Passwords by WorkOS user ID, for the password grant.
     passwords: HashMap<String, String>,
+    /// TOTP factors and challenges.
+    mfa: mfa::Mfa,
 }
 
 impl FakeWorkos {
@@ -343,7 +348,9 @@ impl State {
             (&Method::POST, ["user_management", "password_reset", "confirm"]) => {
                 self.confirm_password_reset(body)
             }
-            _ => signin::route(self, method, &segments, body).unwrap_or_else(|| (
+            _ => signin::route(self, method, &segments, body)
+                .or_else(|| mfa::route(self, method, &segments, body))
+                .unwrap_or_else(|| (
                 StatusCode::NOT_FOUND,
                 json!({ "code": "not_found", "message": format!("FakeWorkos has no route for {method} {path}") }),
             )),
@@ -385,7 +392,9 @@ impl State {
                     Outcome::Ok => self.rotate(&refresh_token, field("organization_id")),
                 }
             }
-            grant => signin::authenticate(self, grant.unwrap_or_default(), body).unwrap_or_else(|| (
+            grant => signin::authenticate(self, grant.unwrap_or_default(), body)
+                .or_else(|| mfa::authenticate(self, grant.unwrap_or_default(), body))
+                .unwrap_or_else(|| (
                 StatusCode::BAD_REQUEST,
                 json!({ "error": "unsupported_grant_type", "error_description": "FakeWorkos doesn't serve this grant" }),
             )),

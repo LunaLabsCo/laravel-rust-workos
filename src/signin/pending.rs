@@ -29,8 +29,9 @@ pub const PENDING_TTL: Duration = Duration::from_secs(15 * 60);
 /// after 3 (C0 spike), so a higher count would only show its `one_time_code_too_many_attempts`.
 pub(crate) const MAX_FAILURES: u8 = 3;
 
-/// What a TOTP enrolment shows: the QR code, and the secret for typing it in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a TOTP enrolment shows: the QR code, and the secret for typing it in. Its `Debug` hides
+/// all three: each one gives away the secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TotpEnrolment {
     /// A `data:image/png;base64,…` QR code.
@@ -39,6 +40,12 @@ pub struct TotpEnrolment {
     pub secret: String,
     /// The `otpauth://` URI.
     pub uri: String,
+}
+
+impl std::fmt::Debug for TotpEnrolment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpEnrolment").finish_non_exhaustive()
+    }
 }
 
 /// The stored pending sign-in. Never sent to the browser: [`PendingSignIn`] exposes only what a
@@ -53,7 +60,8 @@ pub(crate) struct PendingState {
     pub(crate) email_verification_id: Option<String>,
     #[serde(default)]
     pub(crate) factors: Vec<Factor>,
-    /// The TOTP challenge, created lazily and once per pending state (C6).
+    /// The TOTP challenge, created lazily and once per pending state: by the first code, or with
+    /// the enrolment.
     pub(crate) challenge_id: Option<String>,
     /// Only for [`Step::TwoFactorEnrol`].
     pub(crate) enrolment: Option<TotpEnrolment>,
@@ -219,7 +227,8 @@ impl PendingSignIn {
         &self.state.organizations
     }
 
-    /// The QR code and secret to enrol (step `two-factor-enrol`), once created.
+    /// The QR code and secret to enrol (step `two-factor-enrol`), once created: the step's first
+    /// [`props`](super::props) creates them, so read them from the props.
     pub fn totp(&self) -> Option<&TotpEnrolment> {
         self.state.enrolment.as_ref()
     }

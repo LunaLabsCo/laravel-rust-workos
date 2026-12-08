@@ -65,7 +65,9 @@ impl PendingBuilder {
         self
     }
 
-    /// Sets the TOTP enrolment (step `two-factor-enrol`).
+    /// Sets the TOTP enrolment (step `two-factor-enrol`). Without it, the step's first
+    /// [`props`](crate::signin::props) enrols a factor at WorkOS for the [`user`](Self::user), as
+    /// it does for a real visitor: a page test sets it, or sets a user the fake knows.
     pub fn totp(
         mut self,
         qr_code: impl Into<String>,
