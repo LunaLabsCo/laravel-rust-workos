@@ -201,6 +201,9 @@ pub struct Messages {
     pub denied: String,
     /// The organization requires another sign-in method (SSO, a provider).
     pub other_method: String,
+    /// The `status` flashed after `POST {prefix}/magic-code`, whether or not the email has an
+    /// account.
+    pub code_sent: String,
 }
 
 impl Default for Messages {
@@ -218,6 +221,7 @@ impl Default for Messages {
             organization_invalid: "The selected organization is invalid.".into(),
             denied: "We couldn't sign you in. Please contact support.".into(),
             other_method: "Your organization requires a different sign-in method.".into(),
+            code_sent: "We sent a code to your email.".into(),
         }
     }
 }

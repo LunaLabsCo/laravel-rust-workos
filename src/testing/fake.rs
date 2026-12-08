@@ -9,6 +9,8 @@ use workos::transport::{
 };
 
 use super::mint::TokenBuilder;
+
+mod signin;
 use crate::client::Workos;
 use crate::config::WorkosConfig;
 use crate::session::TokenSet;
@@ -62,7 +64,13 @@ pub struct RecordedRequest {
 /// | `DELETE /user_management/users/{id}` | removes the user; `204`, or `404` |
 /// | `GET /events` | an empty list |
 /// | `POST /user_management/sessions/revoke` | `204` |
+/// | `POST /user_management/magic_auth` | a code ([`next_code`](Self::next_code), else `123456`) for a known email; `404` for an unknown one |
+/// | `POST /user_management/authenticate`, magic-auth and email-verification grants | the right code signs in; an [`unverified`](crate::store::Profile::unverified) user's magic grant answers `403 email_verification_required` (no `user`, as on WorkOS). 3 wrong codes are allowed, then `one_time_code_too_many_attempts`; a pending token works once |
+/// | `GET /user_management/email_verification/{id}` | the verification, with its `user_id` and code |
+/// | `POST /user_management/users/{id}/email_verification/send` | a new code the same pending token accepts |
 /// | anything else | `404` |
+///
+/// [`reply_once`](Self::reply_once) answers the next request to a path with any status and body.
 #[derive(Clone, Debug)]
 pub struct FakeWorkos {
     inner: Arc<Mutex<State>>,
@@ -82,6 +90,8 @@ struct State {
     used: HashSet<String>,
     /// Counter for unique session IDs and refresh tokens.
     issued: u64,
+    /// Magic codes, email verifications and pending sign-ins.
+    codes: signin::Codes,
 }
 
 impl FakeWorkos {
@@ -250,6 +260,9 @@ impl HttpTransport for FakeWorkos {
 
 impl State {
     fn route(&mut self, method: &Method, path: &str, body: Option<&Value>) -> (StatusCode, Value) {
+        if let Some(reply) = signin::reply(self, method, path) {
+            return reply;
+        }
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         match (method, segments.as_slice()) {
             (&Method::GET, ["sso", "jwks", client]) if *client == self.client_id => {
@@ -278,10 +291,10 @@ impl State {
             (&Method::POST, ["user_management", "sessions", "revoke"]) => {
                 (StatusCode::NO_CONTENT, Value::Null)
             }
-            _ => (
+            _ => signin::route(self, method, &segments, body).unwrap_or_else(|| (
                 StatusCode::NOT_FOUND,
                 json!({ "code": "not_found", "message": format!("FakeWorkos has no route for {method} {path}") }),
-            ),
+            )),
         }
     }
 
@@ -317,10 +330,10 @@ impl State {
                     Outcome::Ok => self.rotate(&refresh_token, field("organization_id")),
                 }
             }
-            _ => (
+            grant => signin::authenticate(self, grant.unwrap_or_default(), body).unwrap_or_else(|| (
                 StatusCode::BAD_REQUEST,
-                json!({ "error": "unsupported_grant_type", "error_description": "FakeWorkos serves the authorization_code and refresh_token grants" }),
-            ),
+                json!({ "error": "unsupported_grant_type", "error_description": "FakeWorkos doesn't serve this grant" }),
+            )),
         }
     }
 

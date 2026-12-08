@@ -40,6 +40,13 @@ impl PendingBuilder {
         self
     }
 
+    /// Sets the `email_verification_id` (step `verify-email`), such as the one
+    /// [`FakeWorkos::pending_verification`](super::FakeWorkos::pending_verification) returns.
+    pub fn email_verification(mut self, id: impl Into<String>) -> Self {
+        self.state.email_verification_id = Some(id.into());
+        self
+    }
+
     /// Adds a TOTP factor.
     pub fn factor(mut self, id: impl Into<String>) -> Self {
         self.state.factors.push(Factor {
