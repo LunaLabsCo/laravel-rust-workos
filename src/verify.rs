@@ -12,6 +12,11 @@
 //! **Caveat:** the SDK reports a JWKS outage and a bad signature alike as `invalid_jwt`, so under
 //! Q15 (log out on any failure) a WorkOS/JWKS outage logs signed-in users out.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use laravel::crypt::{Cipher, Encrypter};
+use workos::helpers::session::{SessionData, SessionManager, seal_session};
+
 use crate::claims::Claims;
 use crate::client::Workos;
 use crate::error::{Reason, Result};
@@ -28,29 +33,124 @@ pub struct Verified {
 }
 
 /// Verifies access tokens through the SDK.
-#[derive(Clone, Debug)]
+///
+/// Cheap to clone. Every verifier built from clones of one [`Workos`] shares that client's JWKS
+/// cache, so the JWKS is fetched once per process (and again only when an unknown `kid` appears).
+#[derive(Clone)]
 pub struct Verifier {
     workos: Workos,
-    /// A random 64-hex key, made once per process; only ever used to seal and immediately unseal.
+    /// A random 64-hex key, made once per verifier; only ever used to seal and immediately unseal.
     ephemeral_key: String,
 }
 
 impl Verifier {
     /// A verifier over the given service, with a fresh ephemeral key.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operating system can't provide random bytes.
     pub fn new(workos: Workos) -> Self {
-        todo!("U3: random 32 bytes → 64 hex")
+        Self {
+            workos,
+            ephemeral_key: ephemeral_key(),
+        }
+    }
+
+    /// The service this verifier checks tokens against.
+    pub fn workos(&self) -> &Workos {
+        &self.workos
     }
 
     /// Verifies `tokens`. `Ok` with `needs_refresh = true` for an expired token; `Err` with
     /// [`crate::Error::Session`] and a [`Reason`] for anything that must log the user out.
+    ///
+    /// Every `Err` is an [`crate::Error::Session`] whose [`Reason::logs_out`] is `true` (Q15):
+    /// a bad signature, an unknown `kid`, an agent or widget token, a missing `sid` or
+    /// `auth_time`, a stored impersonator that doesn't match the token's, and a JWKS that can't be
+    /// fetched all report [`Reason::InvalidJwt`].
     pub async fn verify(&self, tokens: &TokenSet) -> Result<Verified> {
-        todo!(
-            "U3: seal with ephemeral_key → SessionManager::authenticate → Claims::decode_unverified"
-        )
+        let data = SessionData {
+            access_token: tokens.access_token.clone(),
+            refresh_token: tokens.refresh_token.clone(),
+            // `None` skips the SDK's user-ID check; the guard holds the local user instead.
+            user: None,
+            impersonator: tokens.impersonator.clone(),
+        };
+        let sealed = seal_session(&data, &self.ephemeral_key)
+            .map_err(|_| Self::rejection(Reason::InvalidSessionCookie.as_str()))?;
+        let state = SessionManager::new(Some(self.workos.client()), sealed, &self.ephemeral_key)
+            .authenticate()
+            .await;
+
+        if !state.authenticated && !state.needs_refresh {
+            return Err(Self::rejection(&state.reason));
+        }
+        // The SDK checked the signature (and, unless expired, `exp`): the payload is trusted now.
+        let claims = Claims::decode_unverified(tokens.access_token.expose())?;
+        Ok(Verified {
+            claims,
+            needs_refresh: state.needs_refresh,
+        })
     }
 
-    /// Maps an SDK `SessionState.reason` into our error.
+    /// Maps an SDK `SessionState.reason` into our error. An empty reason (which the SDK never
+    /// sends for a failure) is [`Reason::InvalidJwt`].
     pub(crate) fn rejection(reason: &str) -> crate::Error {
         crate::Error::Session(Reason::parse(reason).unwrap_or(Reason::InvalidJwt))
+    }
+}
+
+impl std::fmt::Debug for Verifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Verifier")
+            .field("workos", &self.workos)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 32 random bytes as 64 lowercase hex characters: the format the SDK's seal requires.
+fn ephemeral_key() -> String {
+    // Laravel's key generator draws from the OS RNG; it returns `base64:<32 bytes>`.
+    let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+    let bytes = STANDARD
+        .decode(key.trim_start_matches("base64:"))
+        .expect("Laravel generates valid base64 keys");
+    debug_assert_eq!(bytes.len(), 32);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ephemeral_keys_are_64_hex_and_random() {
+        let a = ephemeral_key();
+        let b = ephemeral_key();
+        assert_eq!(a.len(), 64);
+        assert!(
+            a.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn rejections_map_sdk_reasons_and_all_log_out() {
+        for (reason, expected) in [
+            ("invalid_jwt", Reason::InvalidJwt),
+            ("invalid_session_cookie", Reason::InvalidSessionCookie),
+            ("no_session_cookie_provided", Reason::NoSession),
+            ("", Reason::InvalidJwt),
+            ("new_reason", Reason::Other("new_reason".into())),
+        ] {
+            match Verifier::rejection(reason) {
+                crate::Error::Session(got) => {
+                    assert_eq!(got, expected);
+                    assert!(got.logs_out());
+                }
+                other => panic!("{reason:?} gave {other:?}"),
+            }
+        }
     }
 }
