@@ -200,3 +200,45 @@ async fn the_library_error_carries_the_rule_codes(_app: Application) {
         ]
     );
 }
+
+/// A browser form sends empty fields (which the `web` stack turns into `null`), not missing ones:
+/// they get the same `required` message.
+#[laravel::test(app = portuguese)]
+async fn empty_form_fields_are_required_too(app: Application) {
+    let post_form = |path: &'static str| {
+        app.post(path)
+            .header("referer", "http://localhost/login")
+            .header("sec-fetch-site", "same-origin")
+            .header("accept", "application/json")
+    };
+    post_form("/workos/login")
+        .form([("email", ""), ("password", "")])
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "email": ["O campo e-mail é obrigatório."],
+                "password": ["O campo senha é obrigatório."],
+            }),
+        );
+    post_form("/workos/forgot-password")
+        .form([("email", "")])
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.email", json!(["O campo e-mail é obrigatório."]));
+    post_form("/workos/magic-code/verify")
+        .form([("code", "")])
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.code", json!(["O campo código é obrigatório."]));
+    post_form("/workos/reset-password")
+        .form([
+            ("token", ""),
+            ("password", "a-good-password"),
+            ("password_confirmation", "a-good-password"),
+        ])
+        .await
+        .assert_status(422)
+        .assert_json_path("errors.token", json!(["O campo token é obrigatório."]));
+}

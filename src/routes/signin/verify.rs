@@ -14,8 +14,7 @@ use crate::signin::{Action, SignInError, Step};
 #[laravel::input]
 pub struct VerifyEmail {
     /// The code WorkOS emailed.
-    #[serde(default)]
-    code: String,
+    code: Option<String>,
 }
 
 checked_input!(VerifyEmail { "code" => [Required] });
@@ -36,7 +35,7 @@ pub async fn verify_email(input: ValidRequest<VerifyEmail>) -> laravel::Result<R
         Err(answer) => return answer,
     };
     let asks = super::Asks::of(&request);
-    let result = crate::signin::verify_email(request, input.code).await;
+    let result = crate::signin::verify_email(request, super::given(input.code)).await;
     super::answer(asks, &session, result, super::Restart::from(&state)).await
 }
 

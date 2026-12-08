@@ -14,8 +14,7 @@ const LIMIT: Limit = Limit::per_minute(5);
 #[laravel::input]
 struct Login {
     #[transform(lowercase)]
-    #[serde(default)]
-    email: String,
+    email: Option<String>,
     password: Option<Password>,
     /// A WorkOS invitation to accept (with `WORKOS_SIGNIN_INVITATIONS=true`; ignored otherwise).
     invitation_token: Option<String>,
@@ -51,7 +50,12 @@ checked_input!(Login {
 pub async fn password_login(request: Request) -> laravel::Result<Response> {
     let input: Login = request.validate().await?;
     // The same address the call sends WorkOS, so spaces or case don't give fresh attempts.
-    let email = input.email.trim().to_lowercase();
+    let email = input
+        .email
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
     let key = format!("workos:login:{email}|{}", request.ip());
     if let Err(too_many) = rate_limit::check(&key, LIMIT).await? {
         let seconds = seconds_until(too_many.retry_after().into());

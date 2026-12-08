@@ -48,8 +48,9 @@ use crate::signin::{AUTH_METHODS_FLASH, MAX_FAILURES, Outcome, PendingState, Sig
 ///
 /// The derive's `.message("…")` takes only literals and Laravel Rust 0.2 has no translator
 /// (FW-17), so the checks are built at runtime instead of declared on the fields. Their fields
-/// are `#[serde(default)]` strings or `Option`s, so a missing one reaches these rules rather than
-/// failing to decode with the framework's English message.
+/// are `Option`s, so a missing or empty one (`null` after `ConvertEmptyStringsToNull`) reaches
+/// these rules rather than failing to decode with the framework's English message; read them
+/// with [`given`] and [`password`].
 macro_rules! checked_input {
     ($input:ty { $($field:literal => [$($check:ident),+]),+ $(,)? }) => {
         impl laravel::validation::ValidatesRequest for $input {
@@ -104,6 +105,11 @@ fn checked(
         }
     }
     rules
+}
+
+/// A validated text field: `required` ran, so it's there.
+fn given(field: Option<String>) -> String {
+    field.unwrap_or_default()
 }
 
 /// A validated `password` field: `required` ran, so it's there.

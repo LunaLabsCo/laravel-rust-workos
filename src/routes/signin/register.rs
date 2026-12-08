@@ -14,8 +14,7 @@ const PER_IP: u32 = 5;
 #[laravel::input]
 pub struct Register {
     #[transform(lowercase)]
-    #[serde(default)]
-    email: String,
+    email: Option<String>,
     password: Option<Password>,
     first_name: Option<String>,
     last_name: Option<String>,
@@ -66,7 +65,7 @@ pub async fn sign_up(input: ValidRequest<Register>) -> laravel::Result<Response>
 
     let session = super::session_of(&request)?;
     let asks = super::Asks::of(&request);
-    let email = input.email.trim().to_owned();
+    let email = input.email.as_deref().unwrap_or_default().trim().to_owned();
     let mut registration =
         signin::register(request, &email, super::password(input.password.as_ref()));
     if let Some(first_name) = input.first_name {

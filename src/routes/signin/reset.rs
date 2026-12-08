@@ -16,8 +16,7 @@ use crate::signin;
 #[laravel::input]
 pub struct ForgotPassword {
     #[transform(lowercase)]
-    #[serde(default)]
-    email: String,
+    email: Option<String>,
 }
 
 checked_input!(ForgotPassword { "email" => [Required, Email] });
@@ -26,8 +25,7 @@ checked_input!(ForgotPassword { "email" => [Required, Email] });
 /// too (Fortify's form has one); WorkOS doesn't need it, and a bad token's error goes on it.
 #[laravel::input]
 pub struct ResetPassword {
-    #[serde(default)]
-    token: String,
+    token: Option<String>,
     password: Option<Password>,
 }
 
@@ -46,7 +44,7 @@ checked_input!(ResetPassword {
 ///   `email` (`passwords.throttled`); a WorkOS outage keeps its `5xx`.
 pub async fn send_reset_link(input: ValidRequest<ForgotPassword>) -> laravel::Result<Response> {
     let messages = super::super::config().signin.messages;
-    signin::send_reset_link(input.request(), &input.email)
+    signin::send_reset_link(input.request(), input.email.as_deref().unwrap_or_default())
         .await
         .map_err(|error| error.into_laravel_with(&messages))?;
     Ok(answer(
@@ -66,9 +64,12 @@ pub async fn send_reset_link(input: ValidRequest<ForgotPassword>) -> laravel::Re
 /// - JSON gets `200 {"message": status}` (Fortify).
 pub async fn reset_password(input: ValidRequest<ResetPassword>) -> laravel::Result<Response> {
     let config = super::super::config();
-    signin::reset_password(&input.token, super::password(input.password.as_ref()))
-        .await
-        .map_err(|error| error.into_laravel_with(&config.signin.messages))?;
+    signin::reset_password(
+        input.token.as_deref().unwrap_or_default(),
+        super::password(input.password.as_ref()),
+    )
+    .await
+    .map_err(|error| error.into_laravel_with(&config.signin.messages))?;
     Ok(answer(
         input.request(),
         Redirect::to(config.signin.pages.login()),
