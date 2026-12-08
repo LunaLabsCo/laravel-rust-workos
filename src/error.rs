@@ -177,6 +177,16 @@ impl Error {
         }
     }
 
+    /// Whether WorkOS was unavailable: it answered `5xx` or `429`, or couldn't be reached (a
+    /// timeout or a connection failure). The request may succeed later; a `4xx` won't.
+    pub fn is_outage(&self) -> bool {
+        match self {
+            Self::Api { status, .. } => *status >= 500 || *status == 429,
+            Self::Network(_) => true,
+            _ => false,
+        }
+    }
+
     /// Whether WorkOS rejected a refresh token as revoked or already used (`401 invalid_grant`).
     pub fn is_invalid_grant(&self) -> bool {
         matches!(self, Self::Api { status: 400 | 401, code: Some(code), .. } if code == "invalid_grant")
@@ -446,6 +456,13 @@ mod tests {
         let jwt: Error = workos::Error::Jwt("bad".into()).into();
         assert!(matches!(jwt, Error::Sdk(_)));
         assert!(api(401, Some("invalid_grant")).is_invalid_grant());
+        assert!(api(500, None).is_outage());
+        assert!(api(503, None).is_outage());
+        assert!(api(429, Some("rate_limit_exceeded")).is_outage());
+        assert!(!api(401, Some("invalid_grant")).is_outage());
+        assert!(!api(400, None).is_outage());
+        assert!(Error::Network(TransportError::timeout(OutsideApplication)).is_outage());
+        assert!(!Error::OutsideApplication(OutsideApplication).is_outage());
         assert!(!api(401, Some("other")).is_invalid_grant());
         assert_eq!(
             api(400, Some("invalid_grant")).code(),

@@ -25,6 +25,7 @@
 //! | `WORKOS_HOME` | `home` | `/` |
 //! | `WORKOS_LOGOUT_REDIRECT` | `logout_redirect` | none (WorkOS uses the dashboard's default) |
 //! | `WORKOS_USER_CACHE_TTL` | `user_cache_ttl` (seconds) | `300` |
+//! | `WORKOS_REFRESH_OUTAGE` | `refresh_outage`: `logout` or `keep` | `logout` (PHP) |
 //! | `WORKOS_WEBHOOK_SECRET` | `webhooks.secret` | none |
 //! | `WORKOS_WEBHOOK_PATH` | `webhooks.path` | `/webhooks/workos` |
 //! | `WORKOS_SYNC_DELETE` | `webhooks.delete_users` | `false` |
@@ -80,10 +81,41 @@ pub struct WorkosConfig {
     pub logout_redirect: Option<String>,
     /// How long `WorkosApiStore` caches a user before asking the API again.
     pub user_cache_ttl: Duration,
+    /// What the session middleware does when WorkOS is down during a refresh
+    /// (`WORKOS_REFRESH_OUTAGE`).
+    pub refresh_outage: RefreshOutage,
     /// The webhook route and sync (`webhooks` feature).
     pub webhooks: WebhooksConfig,
     /// The sealed cookie (`session-sealed` feature).
     pub cookie: CookieConfig,
+    /// Env values that didn't parse, reported by [`validate`](Self::validate).
+    invalid: Vec<ConfigError>,
+}
+
+/// What the session middleware does when a refresh fails because WorkOS is down: it answered
+/// `5xx` or `429`, timed out, or couldn't be reached (`WORKOS_REFRESH_OUTAGE`).
+///
+/// A refresh token WorkOS rejects (`invalid_grant`: revoked, or already used) logs the user out
+/// either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefreshOutage {
+    /// `logout` (default): log the user out, like PHP (Q15).
+    #[default]
+    Logout,
+    /// `keep`: keep the session and its tokens, and answer `503` for this request. The next
+    /// request tries the refresh again.
+    Keep,
+}
+
+impl RefreshOutage {
+    fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "logout" => Some(Self::Logout),
+            "keep" => Some(Self::Keep),
+            _ => None,
+        }
+    }
 }
 
 /// Our routes: login, callback, logout.
@@ -163,7 +195,9 @@ impl Default for WorkosConfig {
             home: "/".to_owned(),
             logout_redirect: None,
             user_cache_ttl: Duration::from_secs(300),
+            refresh_outage: RefreshOutage::Logout,
             webhooks: WebhooksConfig::default(),
+            invalid: Vec::new(),
             cookie: CookieConfig::default(),
         }
     }
@@ -242,6 +276,15 @@ impl WorkosConfig {
         if let Some(secs) = get("WORKOS_USER_CACHE_TTL").and_then(|v| v.parse::<u64>().ok()) {
             config.user_cache_ttl = Duration::from_secs(secs);
         }
+        if let Some(v) = get("WORKOS_REFRESH_OUTAGE") {
+            match RefreshOutage::parse(&v) {
+                Some(outage) => config.refresh_outage = outage,
+                None => config.invalid.push(ConfigError::Invalid {
+                    key: "WORKOS_REFRESH_OUTAGE",
+                    reason: "must be `logout` or `keep`".into(),
+                }),
+            }
+        }
         config.webhooks.secret = get("WORKOS_WEBHOOK_SECRET");
         if let Some(v) = get("WORKOS_WEBHOOK_PATH") {
             config.webhooks.path = normalize_prefix(&v);
@@ -267,6 +310,9 @@ impl WorkosConfig {
     /// Boot-time checks: every value that is set must be well formed. Missing credentials are
     /// not an error here; [`credentials`](Self::credentials) reports them at first use.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(error) = self.invalid.first() {
+            return Err(error.clone());
+        }
         if !self.redirect_url.is_empty() {
             check_absolute_url("WORKOS_REDIRECT_URL", &self.redirect_url)?;
         }
@@ -351,6 +397,7 @@ impl fmt::Debug for WorkosConfig {
             .field("home", &self.home)
             .field("logout_redirect", &self.logout_redirect)
             .field("user_cache_ttl", &self.user_cache_ttl)
+            .field("refresh_outage", &self.refresh_outage)
             .field("webhooks", &self.webhooks)
             .field("cookie", &self.cookie)
             .finish()
@@ -518,6 +565,7 @@ mod tests {
             ("WORKOS_HOME", "/dashboard"),
             ("WORKOS_LOGOUT_REDIRECT", "https://app.test/bye"),
             ("WORKOS_USER_CACHE_TTL", "60"),
+            ("WORKOS_REFRESH_OUTAGE", "Keep"),
             ("WORKOS_WEBHOOK_SECRET", "whsec"),
             ("WORKOS_WEBHOOK_PATH", "hooks/workos"),
             ("WORKOS_SYNC_DELETE", "true"),
@@ -535,6 +583,7 @@ mod tests {
         assert_eq!(c.home, "/dashboard");
         assert_eq!(c.logout_redirect.as_deref(), Some("https://app.test/bye"));
         assert_eq!(c.user_cache_ttl, Duration::from_secs(60));
+        assert_eq!(c.refresh_outage, RefreshOutage::Keep);
         assert_eq!(c.webhook_secret().unwrap(), "whsec");
         assert_eq!(c.webhooks.path, "/hooks/workos");
         assert!(c.webhooks.delete_users);
@@ -542,6 +591,21 @@ mod tests {
         assert_eq!(c.cookie_passwords().unwrap().count(), 3);
         assert_eq!(c.cookie.name, "my-session");
         c.validate().unwrap();
+    }
+
+    #[test]
+    fn the_refresh_outage_policy_defaults_to_logout_and_rejects_typos() {
+        assert_eq!(config(&[]).refresh_outage, RefreshOutage::Logout);
+        let c = config(&[("WORKOS_REFRESH_OUTAGE", "logout")]);
+        assert_eq!(c.refresh_outage, RefreshOutage::Logout);
+        let c = config(&[("WORKOS_REFRESH_OUTAGE", "kep")]);
+        assert_eq!(
+            c.validate(),
+            Err(ConfigError::Invalid {
+                key: "WORKOS_REFRESH_OUTAGE",
+                reason: "must be `logout` or `keep`".into(),
+            })
+        );
     }
 
     #[test]
