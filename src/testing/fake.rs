@@ -72,6 +72,7 @@ pub struct RecordedRequest {
 /// | `GET /events` | an empty list |
 /// | `POST /user_management/authenticate`, `organization-selection` | see [`organizations`](Self::organizations) |
 /// | `POST /user_management/sessions/revoke` | `204`, or the next queued [`next_revoke`](Self::next_revoke) failure |
+/// | `POST /user_management/authenticate`, `password` | the user with that email (any case) and the password set with [`user_with_password`](Self::user_with_password); `403 email_verification_required` for an [unverified](crate::store::Profile::unverified) one (its pending token works with the email-verification grant); the user's [`organizations`](Self::organizations) as for a code exchange, or a queued [`next_password_grant`](Self::next_password_grant); `400 invalid_credentials` for an unknown email, a user without a password, or a wrong one, like WorkOS |
 /// | `POST /user_management/magic_auth` | a code ([`next_code`](Self::next_code), else `123456`) for a known email; `404` for an unknown one |
 /// | `POST /user_management/authenticate`, magic-auth and email-verification grants | the right code signs in; an [`unverified`](crate::store::Profile::unverified) user's magic grant answers `403 email_verification_required` (no `user`, as on WorkOS). 3 wrong codes are allowed, then `one_time_code_too_many_attempts`; a pending token works once |
 /// | `GET /user_management/email_verification/{id}` | the verification, with its `user_id` and code |
@@ -111,6 +112,8 @@ struct State {
     codes: signin::Codes,
     /// Organizations, and the continuations a code exchange or a selection answers with.
     orgs: orgs::Orgs,
+    /// Passwords by WorkOS user ID, for the password grant.
+    passwords: HashMap<String, String>,
 }
 
 impl FakeWorkos {
@@ -151,6 +154,16 @@ impl FakeWorkos {
             state.users.push(profile);
         }
         self
+    }
+
+    /// Adds a user, like [`user`](Self::user), who signs in with `password` through the password
+    /// grant (`POST {prefix}/login` with the `signin` feature).
+    #[must_use]
+    pub fn user_with_password(self, profile: Profile, password: impl Into<String>) -> Self {
+        let workos_id = profile.workos_id.clone();
+        let fake = self.user(profile);
+        fake.state().passwords.insert(workos_id, password.into());
+        fake
     }
 
     /// Queues the outcome of the next refresh-token grant.

@@ -36,6 +36,7 @@ pub(super) struct Orgs {
     /// Each user's organizations, by WorkOS user ID.
     organizations: HashMap<String, Vec<(String, String)>>,
     code_exchanges: VecDeque<Continue>,
+    password_grants: VecDeque<Continue>,
     organization_selections: VecDeque<Continue>,
     /// Pending authentication tokens the fake issued and not yet used, to their user.
     pending: HashMap<String, String>,
@@ -72,6 +73,12 @@ impl FakeWorkos {
         self.state().orgs.code_exchanges.push_back(answer);
     }
 
+    /// Queues what the next password grant with the right password answers instead of tokens
+    /// (such as `sso_required` for an email whose domain has SSO).
+    pub fn next_password_grant(&self, answer: Continue) {
+        self.state().orgs.password_grants.push_back(answer);
+    }
+
     /// Queues what the next valid organization selection answers instead of tokens.
     pub fn next_organization_selection(&self, answer: Continue) {
         self.state().orgs.organization_selections.push_back(answer);
@@ -82,6 +89,24 @@ impl FakeWorkos {
 /// organizations, and organization selection), or `None` for the others.
 pub(super) fn authenticate(state: &mut State, body: Option<&Value>) -> Option<(StatusCode, Value)> {
     state.orgs_authenticate(body)
+}
+
+/// The answer for `user` once a grant has checked their credentials (the password grant): a
+/// queued [`next_password_grant`](FakeWorkos::next_password_grant), else as WorkOS does for the
+/// user's [`organizations`](FakeWorkos::organizations): none, tokens; one, tokens for it (its
+/// `org_id` claim); several, `organization_selection_required`.
+pub(super) fn sign_in(state: &mut State, user: &str) -> (StatusCode, Value) {
+    if let Some(answer) = state.orgs.password_grants.pop_front() {
+        return state.continuation(user, &answer);
+    }
+    match state.orgs.organizations.get(user).map(Vec::as_slice) {
+        Some([(organization, _)]) => {
+            let token = TokenBuilder::new(user.to_owned()).org(organization.clone());
+            state.grant(token)
+        }
+        Some([_, _, ..]) => state.select_organization(user),
+        _ => state.grant(TokenBuilder::new(user.to_owned())),
+    }
 }
 
 impl State {

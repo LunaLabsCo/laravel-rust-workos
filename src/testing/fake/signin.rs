@@ -1,8 +1,9 @@
-//! The fake's one-time codes, for the custom sign-in routes: magic auth, email verification and
-//! its resend (`docs/design/custom-signin.md` §9).
+//! The fake's custom sign-in grants (`docs/design/custom-signin.md` §9): the password grant, and
+//! the one-time codes of magic auth, email verification and its resend.
 //!
 //! It models what the C0 spike measured on WorkOS staging (`docs/research/spike-signin.md`):
 //!
+//! - an unknown email and a wrong password are the same `400 invalid_credentials`;
 //! - an unverified user's grant answers `403 email_verification_required` with the email, the
 //!   pending token and `email_verification_id`, and **no `user`**;
 //! - `GET /user_management/email_verification/{id}` returns the code (and the `user_id`);
@@ -220,6 +221,7 @@ pub(super) fn authenticate(
             .to_owned()
     };
     Some(match grant {
+        "password" => password_grant(state, &field("email"), &field("password")),
         "urn:workos:oauth:grant-type:magic-auth:code" => {
             magic_grant(state, &field("email"), &field("code"))
         }
@@ -230,6 +232,27 @@ pub(super) fn authenticate(
         ),
         _ => return None,
     })
+}
+
+/// The password grant: the right password signs in, or asks an unverified user to verify first.
+/// An unknown email, a user without a password and a wrong one read the same (C0 spike).
+fn password_grant(state: &mut State, email: &str, password: &str) -> (StatusCode, Value) {
+    let user = find_user(state, email).filter(|user| {
+        state
+            .passwords
+            .get(&user.workos_id)
+            .is_some_and(|known| known == password)
+    });
+    let Some(user) = user else {
+        return (
+            StatusCode::BAD_REQUEST,
+            json!({ "code": "invalid_credentials", "message": format!("Invalid credentials for '{email}'.") }),
+        );
+    };
+    if !user.email_verified {
+        return verification_required(state, &user);
+    }
+    super::orgs::sign_in(state, &user.workos_id)
 }
 
 fn find_user(state: &State, email: &str) -> Option<crate::store::Profile> {

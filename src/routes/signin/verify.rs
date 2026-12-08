@@ -5,9 +5,7 @@ use laravel::http::{IntoResponse, Redirect, Response};
 use laravel::rate_limit::Limit;
 use laravel::validation::ValidRequest;
 use workos::models::SendVerificationEmail;
-use workos::resources::user_management::{
-    AuthenticateWithEmailVerificationParams, SendVerificationEmailParams,
-};
+use workos::resources::user_management::SendVerificationEmailParams;
 
 use crate::client::Workos;
 use crate::signin::{Action, SignInError, Step};
@@ -22,7 +20,7 @@ pub struct VerifyEmail {
 }
 
 /// `POST {prefix}/email/verify` (`code`), on a `verify-email` pending sign-in: completes the
-/// sign-in with the emailed code (`authenticate_with_email_verification`).
+/// sign-in with the emailed code ([`signin::verify_email`](crate::signin::verify_email)).
 ///
 /// - Right code: signed in, then the intended URL (or `WORKOS_HOME`); JSON `{"next": null,
 ///   "redirect": …}`. A further step (TOTP, organization) answers with that step instead.
@@ -36,18 +34,9 @@ pub async fn verify_email(input: ValidRequest<VerifyEmail>) -> laravel::Result<R
         Ok(state) => state,
         Err(answer) => return answer,
     };
-    let Some(token) = state.token.clone() else {
-        return super::start_again(&request, &session, SignInError::PendingExpired);
-    };
-    let mut params = AuthenticateWithEmailVerificationParams::new(input.code, token);
-    (params.ip_address, params.user_agent) = super::client(&request);
-    let workos = laravel::resolve::<Workos>().await?;
-    let result = workos
-        .client()
-        .user_management()
-        .authenticate_with_email_verification(params)
-        .await;
-    super::answer_grant(request, &session, state, result, |error| error).await
+    let asks = super::Asks::of(&request);
+    let result = crate::signin::verify_email(request, input.code).await;
+    super::answer(asks, &session, result, super::Restart::from(&state)).await
 }
 
 /// `POST {prefix}/email/verification-notification`, on a `verify-email` pending sign-in: emails

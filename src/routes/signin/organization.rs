@@ -1,8 +1,6 @@
 use laravel::http::{Request, Response};
-use workos::resources::user_management::AuthenticateWithOrganizationSelectionParams;
 
-use crate::client::Workos;
-use crate::signin::{Action, SignInError, Step, classify};
+use crate::signin::Step;
 
 /// The validated body of `POST {prefix}/organization`.
 #[derive(Debug, serde::Deserialize, laravel::validation::Validate)]
@@ -14,7 +12,7 @@ struct SelectOrganization {
 
 /// `POST {prefix}/organization {organization_id}`: finishes a sign-in that WorkOS paused with
 /// `organization_selection_required` (step `organization`), for a user who belongs to several
-/// organizations.
+/// organizations ([`signin::select_organization`](crate::signin::select_organization)).
 ///
 /// - The ID must be one the pending sign-in offered (`organization_id`: "The selected
 ///   organization is invalid."); WorkOS isn't asked otherwise.
@@ -34,33 +32,7 @@ pub async fn select_organization(request: Request) -> laravel::Result<Response> 
         Err(answer) => return answer,
     };
     let input: SelectOrganization = request.validate().await?;
-    if !state
-        .organizations
-        .iter()
-        .any(|organization| organization.id == input.organization_id)
-    {
-        return Err(SignInError::InvalidOrganization.into());
-    }
-    let Some(token) = state.token.clone() else {
-        return super::start_again(&request, &session, SignInError::PendingExpired);
-    };
-
-    let mut params = AuthenticateWithOrganizationSelectionParams::new(token, input.organization_id);
-    (params.ip_address, params.user_agent) = super::client(&request);
-    let workos = laravel::resolve::<Workos>().await?;
-    let result = workos
-        .client()
-        .user_management()
-        .authenticate_with_organization_selection(params)
-        .await;
-    match result {
-        Ok(response) => super::signed_in(request, &session, response).await,
-        Err(error) => match classify(error, Action::Organization) {
-            Ok(continuation) => {
-                let email = state.email.clone();
-                super::next_step(&request, &session, Some(&state), continuation, &email).await
-            }
-            Err(error) => super::code_failed(&request, &session, state, error).await,
-        },
-    }
+    let asks = super::Asks::of(&request);
+    let result = crate::signin::select_organization(request, input.organization_id).await;
+    super::answer(asks, &session, result, super::Restart::from(&state)).await
 }
