@@ -90,6 +90,9 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
     };
 
     let inertia = super::is_inertia(&request);
+    // A sign-in that finished here replaces any custom sign-in left half done (§4.2).
+    #[cfg(feature = "signin")]
+    crate::signin::forget(&session);
     super::complete::complete_sign_in(request, &session, response).await?;
     // The login used the intended URL (if any); forget it, like `Redirect::intended`.
     session.forget(super::login::INTENDED_KEY);

@@ -675,6 +675,18 @@ async fn other_callback_errors_keep_their_status(app: Application) {
     callback(&app, &login, "user_01").await.assert_status(400);
 }
 
+#[laravel::test(app = create)]
+async fn a_finished_callback_forgets_a_half_done_sign_in(app: Application) {
+    let half_done = app
+        .get("/projects")
+        .with_session(PendingBuilder::new(Step::VerifyEmail, "ada@example.net").session())
+        .await;
+    half_done.assert_session_present(PENDING_KEY);
+    let response = testing::sign_in(&app, "user_01").from(&half_done).await;
+    response.assert_authenticated();
+    response.assert_session_missing(PENDING_KEY);
+}
+
 // --- Route switches -------------------------------------------------------------------------
 
 #[laravel::test(app = create)]
