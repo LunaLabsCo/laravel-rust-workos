@@ -53,7 +53,7 @@ pub enum SignInError {
     /// Field `email`, `auth.failed`.
     InvalidCredentials,
     /// The method is off for this environment or organization (`email_password_auth_disabled`,
-    /// `auth_method_disabled`). Field `email`.
+    /// `auth_method_disabled`, `authentication_method_not_allowed`). Field `email`.
     MethodDisabled,
     /// Sign-up with a taken email (`email_already_in_use`, `email_not_available`). Field `email`.
     EmailTaken,
@@ -68,9 +68,13 @@ pub enum SignInError {
     /// The pending sign-in is gone (`invalid_pending_authentication_token`, or expired here):
     /// start again. Field `email`.
     PendingExpired,
-    /// A bad or expired reset token. Field `email` (`passwords.token`).
+    /// A bad, used or expired reset token (`password_reset_token_not_found`). Field `email`
+    /// (`passwords.token`).
     InvalidResetToken,
-    /// Too many calls (`rate_limit_exceeded`, a `429`). Field `email`.
+    /// An organization the pending sign-in didn't offer (`invalid_organization_id`). Field
+    /// `organization_id`.
+    InvalidOrganization,
+    /// Too many calls (`rate_limit_exceeded`, `too_many_requests`, any `429`). Field `email`.
     RateLimited {
         /// WorkOS's `Retry-After`, if it sent one.
         retry_after: Option<Duration>,
@@ -114,6 +118,7 @@ impl fmt::Display for SignInError {
             Self::TooManyAttempts => f.write_str("too many wrong codes"),
             Self::PendingExpired => f.write_str("the pending sign-in expired"),
             Self::InvalidResetToken => f.write_str("the password reset token is invalid"),
+            Self::InvalidOrganization => f.write_str("the organization wasn't offered"),
             Self::RateLimited { .. } => f.write_str("rate limited by WorkOS"),
             Self::PolicyDenied => f.write_str("refused by a WorkOS policy (Radar)"),
             Self::SsoRequired { .. } => f.write_str("the email signs in through SSO"),
@@ -171,9 +176,19 @@ impl SignInError {
         let entry_codes = || body.errors.iter().filter_map(|e| e.code.as_deref());
         match code {
             "invalid_credentials" => Self::InvalidCredentials,
-            "email_password_auth_disabled" | "auth_method_disabled" => Self::MethodDisabled,
+            "email_password_auth_disabled"
+            | "auth_method_disabled"
+            | "authentication_method_not_allowed" => Self::MethodDisabled,
             "email_already_in_use" | "email_not_available" => Self::EmailTaken,
             "invalid_email" => Self::InvalidEmail,
+            // `{"code": "invalid_request_parameters", "errors": [{"code": "email_required"}]}`
+            "invalid_request_parameters"
+                if action == Action::Register && entry_codes().any(|c| c.starts_with("email")) =>
+            {
+                Self::InvalidEmail
+            }
+            "password_reset_token_not_found" => Self::InvalidResetToken,
+            "invalid_organization_id" => Self::InvalidOrganization,
             "user_creation_error" if entry_codes().any(is_taken) => Self::EmailTaken,
             "user_creation_error"
                 if body
@@ -205,7 +220,7 @@ impl SignInError {
             }
             "one_time_code_too_many_attempts" => Self::TooManyAttempts,
             "invalid_pending_authentication_token" => Self::PendingExpired,
-            "rate_limit_exceeded" => Self::RateLimited {
+            "rate_limit_exceeded" | "too_many_requests" => Self::RateLimited {
                 retry_after: api.retry_after,
             },
             "policy_denied" => {
@@ -260,6 +275,7 @@ impl SignInError {
             Self::TooManyAttempts => ("email", messages.too_many_attempts.clone()),
             Self::PendingExpired => ("email", messages.expired.clone()),
             Self::InvalidResetToken => ("email", messages.reset_token_invalid.clone()),
+            Self::InvalidOrganization => ("organization_id", messages.organization_invalid.clone()),
             Self::RateLimited { retry_after } => (
                 "email",
                 messages.throttle(retry_after.map_or(60, |d| d.as_secs().max(1))),
@@ -423,6 +439,60 @@ mod tests {
                 Action::Register,
                 |e| matches!(e, E::InvalidEmail),
                 json!({ "email": ["The email field must be a valid email address."] }),
+            ),
+            // The C0 spike's bodies, verbatim apart from IDs.
+            (
+                json!({ "message": "Could not create user.", "code": "user_creation_error",
+                        "errors": [{ "code": "email_not_available", "message": "This email is not available." }] }),
+                400,
+                Action::Register,
+                |e| matches!(e, E::EmailTaken),
+                json!({ "email": ["The email has already been taken."] }),
+            ),
+            (
+                json!({ "code": "invalid_request_parameters", "message": "Validation failed",
+                        "errors": [{ "code": "email_required", "message": "Email must be a valid email address." }] }),
+                422,
+                Action::Register,
+                |e| matches!(e, E::InvalidEmail),
+                json!({ "email": ["The email field must be a valid email address."] }),
+            ),
+            (
+                json!({ "error": "authentication_method_not_allowed", "error_description": "Magic Auth is disabled." }),
+                400,
+                Action::Send,
+                |e| matches!(e, E::MethodDisabled),
+                json!({ "email": ["This sign-in method isn't available."] }),
+            ),
+            (
+                json!({ "message": "Could not locate user with provided token: 'x'", "code": "password_reset_token_not_found" }),
+                404,
+                Action::ResetPassword,
+                |e| matches!(e, E::InvalidResetToken),
+                json!({ "email": ["This password reset token is invalid."] }),
+            ),
+            (
+                json!({ "code": "invalid_organization_id", "message": "The organization_id 'org_x' is invalid and may no longer exist." }),
+                400,
+                Action::Organization,
+                |e| matches!(e, E::InvalidOrganization),
+                json!({ "organization_id": ["The selected organization is invalid."] }),
+            ),
+            (
+                json!({ "code": "too_many_requests", "message": "Rate limit exceeded." }),
+                429,
+                Action::Send,
+                |e| matches!(e, E::RateLimited { .. }),
+                json!({ "email": ["Too many login attempts. Please try again in 60 seconds."] }),
+            ),
+            (
+                json!({ "error": "sso_required", "email": "ada@example.com",
+                        "error_description": "User must authenticate using one of the matching connections.",
+                        "connection_ids": ["conn_1"] }),
+                400,
+                Action::SignIn,
+                |e| matches!(e, E::SsoRequired { connection_ids } if connection_ids == &["conn_1"]),
+                json!({ "email": ["Your organization requires a different sign-in method."] }),
             ),
             (
                 json!({ "code": "password_strength_error", "errors": [

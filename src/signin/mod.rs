@@ -42,4 +42,4 @@ pub(crate) use self::error::{Action, classify};
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"
 )]
-pub(crate) use self::pending::{PendingState, forget, load, now, store, take};
+pub(crate) use self::pending::{MAX_FAILURES, PendingState, forget, load, now, store, take};

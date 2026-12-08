@@ -24,6 +24,10 @@ pub const PENDING_KEY: &str = "workos_pending";
 /// minutes matches its one-time codes (C0 spike: `docs/research/spike-signin.md`).
 pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// Wrong codes before the pending state is forgotten. WorkOS itself refuses a pending sign-in
+/// after 3 (C0 spike), so a higher count would only show its `one_time_code_too_many_attempts`.
+pub(crate) const MAX_FAILURES: u8 = 3;
+
 /// What a TOTP enrolment shows: the QR code, and the secret for typing it in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -63,7 +67,7 @@ pub(crate) struct PendingState {
     pub(crate) return_to: Option<String>,
     /// Unix seconds.
     pub(crate) created_at: u64,
-    /// Wrong codes on this pending state.
+    /// Wrong codes on this pending state; forgotten at [`MAX_FAILURES`].
     #[serde(default)]
     pub(crate) failures: u8,
 }

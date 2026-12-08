@@ -164,6 +164,7 @@ mod tests {
         Continuation::from_body(&serde_json::to_vec(&body).unwrap())
     }
 
+    /// The C0 spike's body (403): no `user`, so no user ID; `email_verification_id` leads to it.
     #[test]
     fn email_verification_carries_the_email_and_verification_id() {
         let c = parse(json!({
@@ -181,6 +182,7 @@ mod tests {
             c.email_verification_id.as_deref(),
             Some("email_verification_01")
         );
+        assert_eq!(c.user_id, None);
     }
 
     #[test]
@@ -218,15 +220,19 @@ mod tests {
         assert_eq!(c.unwrap().step, Step::TwoFactorEnrol);
     }
 
+    /// The C0 spike's body (403), with a full `user`.
     #[test]
     fn organizations_and_radar_ids_are_kept() {
         let c = parse(json!({
             "code": "organization_selection_required",
+            "message": "The user must choose an organization to finish their authentication.",
             "pending_authentication_token": "t",
+            "user": { "object": "user", "id": "user_01", "email": "ada@example.net", "email_verified": true },
             "organizations": [{ "id": "org_a", "name": "Acme" }, { "id": "org_b", "name": "Beta" }],
-            "user": { "id": "user_01" },
         }))
         .unwrap();
+        assert_eq!(c.user_id.as_deref(), Some("user_01"));
+        assert_eq!(c.email.as_deref(), Some("ada@example.net"));
         assert_eq!(
             c.organizations,
             [

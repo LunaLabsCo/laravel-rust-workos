@@ -195,6 +195,8 @@ pub struct Messages {
     pub expired: String,
     /// A bad or expired reset token (`passwords.token`).
     pub reset_token_invalid: String,
+    /// An organization the sign-in didn't offer (`validation.in`).
+    pub organization_invalid: String,
     /// Radar (or another WorkOS policy) refused the sign-in.
     pub denied: String,
     /// The organization requires another sign-in method (SSO, a provider).
@@ -213,6 +215,7 @@ impl Default for Messages {
             too_many_attempts: "Too many attempts. Please start again.".into(),
             expired: "Your sign-in expired. Please start again.".into(),
             reset_token_invalid: "This password reset token is invalid.".into(),
+            organization_invalid: "The selected organization is invalid.".into(),
             denied: "We couldn't sign you in. Please contact support.".into(),
             other_method: "Your organization requires a different sign-in method.".into(),
         }
