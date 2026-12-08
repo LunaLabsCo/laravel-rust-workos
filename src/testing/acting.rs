@@ -102,9 +102,10 @@ pub fn session_with_tokens(tokens: &TokenSet) -> serde_json::Value {
     serde_json::Value::Object(session)
 }
 
-/// A sealed `wos-session` cookie value for `member` (v0.3).
+/// A sealed `wos-session` cookie value for `member` (v0.3). **Not implemented in 0.1:** panics.
 #[cfg(feature = "session-sealed")]
 #[cfg_attr(docsrs, doc(cfg(feature = "session-sealed")))]
+#[allow(unused_variables, reason = "S5 (v0.3) stub")]
 pub fn sealed_cookie_for<U>(member: &Member<U>, password: &str) -> crate::Result<String> {
     todo!("S5")
 }

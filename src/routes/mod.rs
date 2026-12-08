@@ -6,7 +6,6 @@
 //! | GET | `/workos/login` | [`login`], marked as the login page unless `WORKOS_MARK_LOGIN_PAGE=false` |
 //! | GET | `/workos/callback` | [`callback`] |
 //! | POST | `/workos/logout` | [`logout`] |
-//! | POST | `/workos/account/…` | [`account`] (v0.2) |
 //!
 //! In session-laravel they sit in the `web` group; in session-sealed they have no group.
 //! `WORKOS_ROUTES=false` registers none of them. There is no organization-switch route in v0.1 (Q5).
@@ -18,12 +17,16 @@
 //! request (`X-Inertia` header) gets `409` with `X-Inertia-Location`, so the client does a full page
 //! visit; anything else gets a `302`.
 
+// A sealed-only build stubs the handlers until S3 (v0.3), which leaves the shared helpers unused.
+#![cfg_attr(not(feature = "session-laravel"), allow(dead_code, unused_variables))]
+
 use laravel::http::{IntoResponse, Redirect, Request, Response, StatusCode};
 use laravel::routing::Routing;
 
 use crate::config::WorkosConfig;
 
-pub mod account;
+// W6 (v0.2): not implemented, not routed and not public in 0.1.
+mod account;
 mod callback;
 mod login;
 mod logout;

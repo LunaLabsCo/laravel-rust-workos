@@ -22,20 +22,20 @@
 //! | Feature | Enables | Default |
 //! | --- | --- | --- |
 //! | `session-laravel` | tokens in the Laravel session, `with_workos::<Store>()` | yes |
-//! | `session-sealed` | tokens in a sealed cookie, `with_workos_sealed()` (v0.3) | no |
 //! | `store-workos` | `WorkosApiStore`: users from the WorkOS API, cached | yes |
 //! | `store-memory` | `MemoryStore` | no |
 //! | `store-db` | `DbStore` + migration; needs a driver feature | no |
-//! | `store-model` | `ModelStore<M>` over the app's model (v0.2); needs a driver feature | no |
 //! | `sqlite` / `postgres` / `mysql` | the matching `laravel-rust/database-*` driver | no |
-//! | `webhooks` | the webhook route, store sync, typed events, the poller (v0.2) | no |
-//! | `testing` | `testing`: token minting, a fake WorkOS, acting helpers | no |
+//! | `testing` | token minting, a fake WorkOS, acting helpers | no |
+//! | `session-sealed` | tokens in a sealed cookie, `with_workos_sealed()` (**v0.3, not implemented**) | no |
+//! | `store-model` | `ModelStore<M>` over the app's model (**v0.2, not implemented**) | no |
+//! | `webhooks` | the webhook route, store sync, typed events, the poller (**v0.2, not implemented**) | no |
+//!
+//! The last three compile, so their API can be reviewed on docs.rs, but their functions panic
+//! with `todo!()` in 0.1. Don't enable them in an app yet.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
-// U1 scaffold: the stub bodies (`todo!()`) leave parameters and private fields unused.
-// Remove this once U2–U8 fill the bodies.
-#![allow(unused_variables, dead_code)]
 
 #[cfg(not(any(feature = "session-laravel", feature = "session-sealed")))]
 compile_error!("laravel-rust-workos: enable `session-laravel` (default) or `session-sealed`.");

@@ -4,7 +4,9 @@ use laravel::db::{self, AnyRow, FromRow, Migrations, col, values};
 use laravel::hash::PasswordHash;
 use laravel::time::Timestamp;
 
-use super::{Profile, StoreChange, Synced, UserStore};
+#[cfg(feature = "webhooks")]
+use super::StoreChange;
+use super::{Profile, Synced, UserStore};
 
 /// The table `DbStore` reads and writes. A configurable name would need `AssertSqlSafe`.
 const TABLE: &str = "users";
@@ -138,7 +140,7 @@ impl DbStore {
 impl UserStore for DbStore {
     type User = DbUser;
 
-    async fn build(container: &Container) -> laravel::Result<Self> {
+    async fn build(_container: &Container) -> laravel::Result<Self> {
         Ok(Self)
     }
 
@@ -179,8 +181,9 @@ impl UserStore for DbStore {
         }
     }
 
-    async fn apply(&self, change: &StoreChange) -> laravel::Result<()> {
-        todo!("W2")
+    #[cfg(feature = "webhooks")]
+    async fn apply(&self, _change: &StoreChange) -> laravel::Result<()> {
+        todo!("W2: not implemented in 0.1")
     }
 }
 

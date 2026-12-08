@@ -26,6 +26,8 @@ pub trait WithWorkos: Sized {
     fn with_workos<S: UserStore>(self) -> Self;
 
     /// session-sealed: our provider and the login-page mark (no session guard).
+    ///
+    /// **Not implemented in 0.1** (v0.3): the provider panics at registration.
     #[cfg(feature = "session-sealed")]
     #[cfg_attr(docsrs, doc(cfg(feature = "session-sealed")))]
     fn with_workos_sealed(self) -> Self;

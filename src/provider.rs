@@ -18,6 +18,10 @@ fn set_config(config: &mut Config, env: &Env) {
 /// The [`Workos`], [`Verifier`] and [`Refresher`] singletons, built lazily: `Workos` from the
 /// final config (a missing credential fails at first use, like PHP), the verifier and refresher
 /// over whichever `Workos` the container holds when they are first resolved.
+#[cfg_attr(
+    not(feature = "session-laravel"),
+    allow(dead_code, reason = "S1 (v0.3) stub")
+)]
 fn register_workos(app: &mut Registrar) {
     app.singleton(|container: Container| async move {
         Workos::from_config(container.config().section::<WorkosConfig>())
@@ -116,7 +120,8 @@ impl<S: crate::store::UserStore> ServiceProvider for WorkosServiceProvider<S> {
     }
 }
 
-/// The provider for session-sealed (v0.3). Added by
+/// The provider for session-sealed (v0.3). **Not implemented in 0.1:** registering it panics.
+/// Added by
 /// [`with_workos_sealed()`](crate::WithWorkos::with_workos_sealed).
 ///
 /// Registers the [`Workos`] and [`Verifier`]
@@ -142,8 +147,8 @@ impl ServiceProvider for SealedServiceProvider {
         set_config(config, env);
     }
 
-    fn register(&self, app: &mut Registrar) {
-        todo!("S1/S3")
+    fn register(&self, _app: &mut Registrar) {
+        todo!("S1/S3: not implemented in 0.1")
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
