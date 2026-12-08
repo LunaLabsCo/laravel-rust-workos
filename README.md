@@ -177,6 +177,24 @@ You get these routes, in the `web` group:
 
 Guests that hit an `Authenticate` route are sent to the app's login page: `/workos/login` with `with_workos`, unless the app marks its own. After the callback the user lands on the page they tried to visit before `Authenticate` sent them to log in (Laravel's intended URL), else on the page they came from, else on `WORKOS_HOME`. Either page must be on the app's origin and look like a page the user meant: the callback skips the app root, our own login, callback and logout routes (the app's pages under our prefix are fine), `/login`, anything under `/.well-known/` (such as the JSON Chrome DevTools requests in the background) and paths ending in an asset or data extension (`.json`, `.js`, `.css`, `.map`, `.ico`, `.png`, `.svg` and the like). Logout ends the local session and then redirects to WorkOS's logout URL, which ends the WorkOS session and returns to `WORKOS_LOGOUT_REDIRECT`.
 
+### Password reset (`signin`)
+
+With the `signin` feature (0.2 work in progress), two more routes reset passwords through WorkOS. The app owns both pages; the routes follow Fortify's paths and fields.
+
+| Method | Path | Handler |
+| --- | --- | --- |
+| POST | `/workos/forgot-password` (`email`) | `laravel_workos::routes::send_reset_link`, for guests (`RedirectIfAuthenticated`) |
+| POST | `/workos/reset-password` (`token`, `password`, `password_confirmation`) | `laravel_workos::routes::reset_password` |
+
+- **Forgot password** always answers `status = "We have emailed your password reset link."`, for an unknown email too, like Laravel Rust's password broker. A second link for the same email within a minute, or a seventh from one IP, is an `email` error ("Please wait before retrying."). JSON gets `200 {"message": …}`, like Fortify.
+- **Reset** redirects to the login page (`WORKOS_SIGNIN_LOGIN_PAGE`, else `/login`) with `status = "Your password has been reset."`, without signing in. A wrong, used or expired token is an `email` error ("This password reset token is invalid."); WorkOS's password policy decides the rest, one `password` error per failed rule.
+- **A reset ends every WorkOS session of the user.** A browser or device signed in as them is logged out at its next token refresh, so within the access token's lifetime (about five minutes), not at once.
+- **The WorkOS dashboard must send reset links to your page**, whoever sends the email: *Applications → your application → Redirects → Password reset URL*, set to your reset page. WorkOS adds `?token=…`; the page posts it back as `token`. The default is hosted AuthKit's own page.
+- **Who sends the email:** WorkOS, by default, in `WORKOS_LOCALE` (such as `pt-BR`). With `WORKOS_EMAILS=app`, turn the password reset email off in the dashboard (*Emails → Configuration*, which is per environment) and listen for `signin::PasswordResetLinkCreated { email, token, url }`. Its `url` is your reset page (`WORKOS_SIGNIN_RESET_PASSWORD_PAGE`, else `/reset-password`) with `?token=`; queue the mail with `mail::to(..).queue(..)`.
+- **A signed-in member's "email me a reset link"** is your own handler calling `laravel_workos::signin::send_reset_link(&request, &member.email)`, which throttles the same way. `signin::reset_password(token, password)` is the other half.
+- The messages are in `WorkosConfig.signin.messages` (`reset_link_sent`, `password_reset`, `reset_throttled`, `reset_token_invalid`) for `with_config`.
+- `WORKOS_SIGNIN_ROUTES=false` or `WORKOS_SIGNIN_PASSWORD=false` leaves both routes out.
+
 ### Configuration
 
 Every setting is read from the environment. You can also change the `WorkosConfig` section in `with_config`.
@@ -362,7 +380,7 @@ Your app's existing tests don't need `WORKOS_*` values or the fake: guests and p
 | `store-db` | `DbStore` + its migration; needs a driver | no |
 | `sqlite` / `postgres` / `mysql` | The matching Laravel Rust database driver | no |
 | `testing` | The test kit (enables `store-memory`) | no |
-| `signin` | Your own sign-in screens over WorkOS User Management (enables `session-laravel`). **0.2 work in progress:** the core only (`PendingSignIn`, `signin::props`, `SignInError`, `WORKOS_SIGNIN_*` config); no routes yet. Design: `docs/design/custom-signin.md` | no |
+| `signin` | Your own sign-in screens over WorkOS User Management (enables `session-laravel`). **0.2 work in progress:** the core (`PendingSignIn`, `signin::props`, `SignInError`, `WORKOS_SIGNIN_*` config) and [password reset](#password-reset-signin); no sign-in routes yet. Design: `docs/design/custom-signin.md` | no |
 | `session-sealed` | Tokens in a sealed cookie; `with_workos_sealed()` | no (**v0.3, not implemented**) |
 | `store-model` | `ModelStore<M>` over your own model; needs a driver | no |
 | `webhooks` | `POST /webhooks/workos`, user sync, typed events, Events API poller | no (**v0.2, not implemented**) |
@@ -371,7 +389,7 @@ Your app's existing tests don't need `WORKOS_*` values or the fake: guests and p
 
 ### Not implemented yet
 
-`session-sealed` and `webhooks` compile, so their planned API is visible on docs.rs, but their functions panic with `todo!()`. Don't enable them in an app yet. That includes the webhook sync of every store (`UserStore::apply`), `ModelStore`'s too. The account routes (password reset, email change, account deletion) and the `workos:cookie-password` and `workos:sync-events` commands are also planned for later releases.
+`session-sealed` and `webhooks` compile, so their planned API is visible on docs.rs, but their functions panic with `todo!()`. Don't enable them in an app yet. That includes the webhook sync of every store (`UserStore::apply`), `ModelStore`'s too. The account routes (email change, account deletion) and the `workos:cookie-password` and `workos:sync-events` commands are also planned for later releases.
 
 ## Differences from laravel/workos (PHP)
 

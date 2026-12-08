@@ -1,6 +1,6 @@
 # Design: your own sign-in screens, with WorkOS behind them
 
-Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option) and C3 (the verify-email step and magic codes: `src/routes/signin/`). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)**, **(C1)** or **(C3)**.
+Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C3 (the verify-email step and magic codes: `src/routes/signin/`) and C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)**, **(C1)** or **(C3)**.
 
 Today the crate does only hosted AuthKit: `GET /workos/login` redirects to WorkOS, and `GET /workos/callback` comes back with a code. This design adds a second way in. The app renders its own sign-in, sign-up, reset and code screens. The crate turns what those screens post into WorkOS User Management API calls, keeps the multi-step state, and signs the user in through the same `SessionLogin` path the callback uses.
 
@@ -197,7 +197,7 @@ The crate ships three layers:
 
    The app's form data is never carried through a pending step. `return_to` must be same-origin (the callback's `same_origin` check).
 
-   The other library functions are `signin::password`, `send_magic_code`, `magic_code`, `verify_email`, `totp`, `select_organization`, `radar_code`, `send_reset_link` and `reset_password`. Each returns `Result<Outcome, SignInError>`. `SignInError` converts into an `InvalidInput` (field errors) or a server error (§6).
+   The other library functions are `signin::password`, `send_magic_code`, `magic_code`, `verify_email`, `totp`, `select_organization`, `radar_code`, `send_reset_link` and `reset_password`. Each returns `Result<Outcome, SignInError>`. **(C5)** The two reset functions sign no one in, so they return no `Outcome`: `send_reset_link(&request, email) -> Result<(), SignInError>` and `reset_password(token, password) -> Result<Profile, SignInError>` (the WorkOS user, as Laravel Rust's `Passwords::reset` returns the user). A throttle's cache or an event listener failing inside a library call is `SignInError::Framework(laravel::Error)`, which keeps its own status. `SignInError` converts into an `InvalidInput` (field errors) or a server error (§6).
 3. **`PendingSignIn`, the props contract** (§4.3): an extractor whose `Serialize` output is the props the app passes to `inertia::render`. It covers the step, the email, the factors, the organizations, the TOTP QR code, the allowed methods, and whether sign-up and magic codes are on. The pending token is never serialized.
 
 Rejected:
@@ -230,8 +230,8 @@ The routes are registered by the provider in the `web` group, under `WORKOS_SIGN
 | POST | `/organization` | `organization_id` (pending `organization`; must be one of the listed IDs) | intended URL | `two-factor*` (org MFA policy) | `organization_id`: not offered |
 | POST | `/radar-challenge` | `code` (pending `radar`) | intended URL | any continuation | `code`: invalid |
 | DELETE | `/pending` | none | back to the login page, pending state forgotten ("use another account") | none | none |
-| POST | `/forgot-password` | `email` | back, `status = passwords.sent` **always** | none | `email`: throttle only |
-| POST | `/reset-password` | `token`, `email?`, `password`, `password_confirmation` | redirect to the login page, `status = passwords.reset` | none | `password`: strength; `email`: `passwords.token` (bad or expired token) |
+| POST | `/forgot-password` | `email` | back, `status = passwords.sent` **always** | none | `email`: throttle only (`passwords.throttled`) |
+| POST | `/reset-password` | `token`, `email?`, `password`, `password_confirmation` | redirect to the login page, `status = passwords.reset` | none | `password`: strength; `email`: `passwords.token` (bad, used or expired token) |
 | POST | `/logout` (exists) | none | as today | none | none |
 
 Notes on the table:
@@ -240,6 +240,7 @@ Notes on the table:
   - `200 {"next": "<step>", …}` (the `PendingSignIn` props) for a continuation, which is Fortify's `{two_factor: true}` pattern generalised;
   - `422 {message, errors}` on errors (the framework's shape);
   - `201` for `/register` when it signs the user in (Fortify).
+  - **(C5)** `200 {"message": <status>}` for `/forgot-password` and `/reset-password`, which sign no one in (Fortify's `SuccessfulPasswordResetLinkRequestResponse` and `PasswordResetResponse`).
 - **SSO and auth-method errors carry no pending token.**
   - On `sso_required`, POST `/login` redirects to `GET {prefix}/login?connection_id=<first id>&login_hint=<email>`, i.e. through WorkOS's SSO.
   - On `organization_authentication_methods_required`, it answers `invalid!(email => "Your organization requires a different sign-in method.")` and flashes `auth_methods`, which `PendingSignIn::allowed_methods` exposes so the page shows only the allowed buttons. JSON gets `next: "methods"`.
@@ -442,13 +443,14 @@ Organization *switching* is out of scope (Q5). Selection at sign-in is not, beca
 ### 5.7 Password reset (folds W6's reset into this work)
 
 - **`POST /forgot-password {email}`:**
-  1. Throttle `workos:reset:{email}` 1 per 60 s (the framework broker's 60 s) plus `ip` 6/min.
+  1. Throttle `workos:reset:{email}` 1 per 60 s (the framework broker's 60 s) plus `ip` 6/min. **(C5)** Both with `rate_limit::attempt`, so every request counts, for known and unknown emails alike. Over either limit is `invalid!(email => "Please wait before retrying.")` (Breeze's `passwords.throttled`), where Laravel Rust's broker silently skips the send; WorkOS's own `429` (3/60 s per email) gets the same message.
   2. `reset_password { email, locale }`.
-  3. **Always** answer `passwords.sent` ("We have emailed your password reset link."), for found and unknown emails alike. Laravel Rust's `Passwords::send_reset_link` is also silent for unknown emails; **(deviation)** from Breeze, which reveals.
-  4. When the app sends emails, dispatch `PasswordResetLinkCreated { email, token, url }`. The `url` is the app's `reset_password` page with `?token=`, not WorkOS's `password_reset_url`.
+  3. **Always** answer `passwords.sent` ("We have emailed your password reset link."), for found and unknown emails alike. Laravel Rust's `Passwords::send_reset_link` is also silent for unknown emails; **(deviation)** from Breeze, which reveals. **(C5)** WorkOS's `404 entity_not_found` for an unknown email is swallowed inside the reset call; `classify` still treats a `404` on other sends as a server error.
+  4. When the app sends emails, dispatch `PasswordResetLinkCreated { email, token, url }`. The `url` is the app's `reset_password` page with `?token=`, not WorkOS's `password_reset_url`. **(C5)** The page is `WORKOS_SIGNIN_RESET_PASSWORD_PAGE`, else `/reset-password`, made absolute with `url::to`; the app's `#[auth::page(reset_password)]` mark isn't read, since Laravel Rust's reset page takes the token as a route parameter. The event's `Debug` hides `token` and `url`. Nothing is dispatched for an unknown email.
+  - **(C5)** It stays guest-only (`RedirectIfAuthenticated`). A signed-in member's "email me a reset link" (W6's stub, now removed) is the app's own handler calling `signin::send_reset_link(&request, &member.email)`.
 - **`POST /reset-password {token, password, password_confirmation}`:** `confirm_password_reset { token, new_password }`.
   - On success: redirect to the login page with `passwords.reset`. The user is **not** signed in, because WorkOS just revoked all their sessions, and Laravel Rust's broker doesn't log in either.
-  - If the user is currently signed in to this browser, the next refresh logs them out (Q15). This needs no special code.
+  - If the user is currently signed in to this browser, the next refresh logs them out (Q15). This needs no special code. **(C5)** So a browser stays signed in until its access token next refreshes (about five minutes at most), not until the next request; the fake answers the old refresh token with the spike's `400 invalid_grant` "Session has already ended.", and the test checks the logout and `SessionInvalidated { reason: RefreshTokenRevoked }`.
 - **Errors:** `password_reset_error.errors[]` → `password`. A bad or expired token → `invalid!(email => "This password reset token is invalid.")` (`passwords.token`).
 - **The WorkOS dashboard's "password reset URL"** must point at the app's reset page whatever sends the email. Otherwise WorkOS's own email links to AuthKit's page. The README says so.
 
@@ -495,7 +497,7 @@ This table maps WorkOS codes on **user-driven** routes. It deliberately differs 
 | reset `invalid_grant` / `password_reset_token_not_found` **(C0)** (404, for a bad *or already used* token) | `passwords.token` | `email` |
 | `invalid_organization_id` **(C0)** (400) | `validation.in`: "The selected organization is invalid." | `organization_id` |
 | `invalid_request_parameters` with `errors: [{code: "email_required"}]` on `create_user` **(C0)** (422) | `validation.email` | `email` |
-| `rate_limit_exceeded`, `too_many_requests` **(C0)** / HTTP 429 (`Retry-After: 600` seen on `magic_auth`) | "Too many attempts. Please try again in {Retry-After} seconds." | `email` or `code` |
+| `rate_limit_exceeded`, `too_many_requests` **(C0)** / HTTP 429 (`Retry-After: 600` seen on `magic_auth`) | "Too many attempts. Please try again in {Retry-After} seconds." **(C5)** On a reset link: `passwords.throttled`, like the crate's own reset throttle (`SignInError::ResetThrottled`) | `email` or `code` |
 | `policy_denied` | generic refusal, logged | `email` |
 | `sso_required`, `organization_authentication_methods_required` | §3.1 | none / `email` |
 | any other 4xx | `500`, as today (our bug: a bad key, a bad request) | none |
@@ -590,7 +592,7 @@ The tokens from every grant are the same WorkOS session tokens (same `sid`, rota
   - `users/{id}/auth_factors`, `auth/factors/{id}/challenge`, `invitations/by_token/{token}`, `sessions/revoke`.
 - **Codes are deterministic.**
   - Every code the fake issues is `"123456"` unless set with `fake.next_code("…")`.
-  - `fake.last_magic_code(email)`, `fake.last_password_reset(email) -> {token, url}` and `fake.last_verification_code(email)` read what the "email" held.
+  - `fake.last_magic_code(email)`, `fake.last_password_reset(email) -> {token, url}` and `fake.last_verification_code(email)` read what the "email" held. **(C5)** `last_password_reset` returns `Option<PasswordResetLink { token, url }>` (the `url` is hosted AuthKit's, as WorkOS's default). The fake's reset tokens are `reset_fake_N` and work once (`404 password_reset_token_not_found` after); the password `"weak"` fails with `password_strength_error` and two `errors[]`; a confirmation verifies the email and revokes the user's refresh tokens.
   - The fake accepts `null` for unset optional fields (§1.2).
 - **One-shot overrides:** `fake.next_authenticate(Reply::InvalidCredentials | RateLimited(secs) | PolicyDenied | RadarChallenge | PendingExpired | EmailCompletionRequired | ServerError)`, like today's `next_refresh(Outcome::…)`.
   - **(C3)** Built instead, and enough for the code steps: `fake.reply_once(method, path, status, json)`, which answers the next request to any path once (a `429`, an outage, `one_time_code_too_many_attempts`), and `fake.pending_verification(email) -> (pending_token, email_verification_id)`, which leaves the state `email_verification_required` leaves, for seeding with `PendingBuilder::email_verification`. A typed `next_authenticate(Reply::…)` can wrap `reply_once` if a later unit wants it.
@@ -709,7 +711,7 @@ Milestone **"signin"**: target the v0.2 release next to webhooks. W6's reset mov
 | **C2 password** | `POST /login`, Breeze throttle, `DELETE /pending`, `Redirect::intended`; fake password grant + `sign_in_with_password` | C1 | Inertia, web and JSON tests; throttle after 5; same message for an unknown email | 2.5 h |
 | **C3 verify + magic** | Email verification step + resend; magic-code send and verify; `WORKOS_EMAILS=app` events for both | C1 | Unverified user → code → signed in; resend throttle; magic for an unknown email answers "sent" | 3 h. **Built** (`tests/signin_codes.rs`); the verification event is deferred to a live run (§7) |
 | **C4 sign-up + invitations** | `POST /register`, `signin::register` library fn, strength errors, `invitation_token` accept + `InvitationAccepted`, `WorkosModel` `Refused` + session revoke | C2, C3 | Off by default (404); taken email; weak password `errors[]`; invite token → membership role in `Member` | 3 h |
-| **C5 password reset** | `/forgot-password`, `/reset-password`, `PasswordResetLinkCreated`, the README dashboard steps; W6's reset stub removed | C1 | Always "sent"; bad token → `passwords.token`; sessions revoked → next request logs out | 2 h |
+| **C5 password reset** ✅ | `/forgot-password`, `/reset-password`, `PasswordResetLinkCreated`, the README dashboard steps; W6's reset stub removed | C1 | Always "sent"; bad token → `passwords.token`; sessions revoked → next request logs out (**(C5)** the next request that refreshes) | 2 h |
 | **C6 TOTP** | Challenge (lazy `challenge_factor`) and enrolment (lazy factor, QR in props) | C2 | Challenge and enrolment round trips; reload creates no second challenge | 2.5 h |
 | **C7 orgs, SSO, OAuth** | Organization selection; `sso_required` redirect; auth-methods error; `GET /login` allow-list; callback continuations; `WORKOS_LOGOUT=revoke` | C1 | Google button → callback → verify-email step; crafted `connection_id` → 404 | 3 h |
 | **C8 Radar** | `signals_id` passthrough, `radar_auth_attempt_id` threading, email challenge step, `policy_denied` | C2, C4 | Fake Radar challenge round trip; blocked → generic error | 1.5 h |

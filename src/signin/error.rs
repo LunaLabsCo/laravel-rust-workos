@@ -101,9 +101,15 @@ pub enum SignInError {
         /// WorkOS's code.
         code: String,
     },
+    /// Another reset link for the same email within a minute, or WorkOS's own reset limit. Field
+    /// `email` (`passwords.throttled`).
+    ResetThrottled,
     /// Anything else keeps the crate's status: another `4xx` is our bug (`500`), an outage is a
     /// `502`/`503`/`504`.
     Server(Error),
+    /// The framework failed around the WorkOS call (the cache behind a throttle, an event
+    /// listener): its own status.
+    Framework(laravel::Error),
 }
 
 impl fmt::Display for SignInError {
@@ -126,7 +132,9 @@ impl fmt::Display for SignInError {
                 f.write_str("the organization requires another sign-in method")
             }
             Self::Unsupported { code } => write!(f, "unsupported WorkOS sign-in step `{code}`"),
+            Self::ResetThrottled => f.write_str("too many password reset links"),
             Self::Server(error) => error.fmt(f),
+            Self::Framework(error) => error.fmt(f),
         }
     }
 }
@@ -257,7 +265,8 @@ impl SignInError {
         }
     }
 
-    /// The field error this is, in `messages`, or `None` for [`SignInError::Server`].
+    /// The field error this is, in `messages`, or `None` for [`SignInError::Server`] and
+    /// [`SignInError::Framework`].
     pub fn invalid_input(&self, messages: &Messages) -> Option<InvalidInput> {
         let (field, message) = match self {
             Self::InvalidCredentials => ("email", messages.failed.clone()),
@@ -284,7 +293,8 @@ impl SignInError {
             Self::SsoRequired { .. } | Self::AuthMethodsRequired { .. } => {
                 ("email", messages.other_method.clone())
             }
-            Self::Server(_) => return None,
+            Self::ResetThrottled => ("email", messages.reset_throttled.clone()),
+            Self::Server(_) | Self::Framework(_) => return None,
         };
         Some(InvalidInput::new().with(field, message))
     }
@@ -300,6 +310,7 @@ impl SignInError {
             Some(input) => laravel::Error::from(input),
             None => match self {
                 Self::Server(error) => error.into_laravel(),
+                Self::Framework(error) => error,
                 _ => unreachable!("every other variant is a field error"),
             },
         }
@@ -318,6 +329,12 @@ impl From<SignInError> for laravel::Error {
 impl From<Error> for SignInError {
     fn from(error: Error) -> Self {
         Self::Server(error)
+    }
+}
+
+impl From<laravel::Error> for SignInError {
+    fn from(error: laravel::Error) -> Self {
+        Self::Framework(error)
     }
 }
 

@@ -26,6 +26,9 @@ mod sign_in;
 #[cfg(feature = "session-sealed")]
 pub use self::acting::sealed_cookie_for;
 pub use self::acting::{ActingAsMember, MemberBuilder, session_with_tokens};
+#[cfg(feature = "signin")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+pub use self::fake::PasswordResetLink;
 pub use self::fake::{FakeWorkos, Outcome, RecordedRequest};
 pub use self::mint::TokenBuilder;
 #[cfg(feature = "signin")]

@@ -6,6 +6,8 @@
 //! | GET | `/workos/login` | [`login`]; `with_workos` marks it as the login page (see [`RoutesConfig::mark_login_page`](crate::config::RoutesConfig::mark_login_page)) |
 //! | GET | `/workos/callback` | [`callback`] |
 //! | POST | `/workos/logout` | [`logout`] |
+//! | POST | `/workos/forgot-password` | [`send_reset_link`] (`signin`) |
+//! | POST | `/workos/reset-password` | [`reset_password`] (`signin`) |
 //!
 //! In session-laravel they sit in the `web` group; in session-sealed they have no group.
 //! `WORKOS_ROUTES=false` registers none of them. There is no organization-switch route in v0.1 (Q5).
@@ -40,7 +42,10 @@ pub use self::login::login;
 pub use self::logout::logout;
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
-pub use self::signin::{resend_verification, send_magic_code, verify_email, verify_magic_code};
+pub use self::signin::{
+    resend_verification, reset_password, send_magic_code, send_reset_link, verify_email,
+    verify_magic_code,
+};
 
 /// Registers our routes on `routing`, under `config.routes.prefix`, unless `config.routes.enabled`
 /// is false: `GET login`, `GET callback` and `POST logout`.
