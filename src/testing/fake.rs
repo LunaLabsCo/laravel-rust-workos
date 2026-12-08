@@ -16,6 +16,11 @@ use crate::config::WorkosConfig;
 use crate::session::TokenSet;
 use crate::store::Profile;
 
+#[cfg(feature = "signin")]
+mod reset;
+#[cfg(feature = "signin")]
+pub use self::reset::PasswordResetLink;
+
 /// The API key the fake's own [`Workos`] uses when the config has none.
 const FAKE_API_KEY: &str = "sk_test_fake";
 
@@ -68,6 +73,8 @@ pub struct RecordedRequest {
 /// | `POST /user_management/authenticate`, magic-auth and email-verification grants | the right code signs in; an [`unverified`](crate::store::Profile::unverified) user's magic grant answers `403 email_verification_required` (no `user`, as on WorkOS). 3 wrong codes are allowed, then `one_time_code_too_many_attempts`; a pending token works once |
 /// | `GET /user_management/email_verification/{id}` | the verification, with its `user_id` and code |
 /// | `POST /user_management/users/{id}/email_verification/send` | a new code the same pending token accepts |
+/// | `POST /user_management/password_reset` (`signin`) | `201` with a token for a known email (see `last_password_reset`), `404 entity_not_found` for an unknown one |
+/// | `POST /user_management/password_reset/confirm` (`signin`) | the user, its email verified and every session ended (their refresh tokens answer `400 invalid_grant`); a token works once, else `404 password_reset_token_not_found`; the password `"weak"` is `422 password_strength_error` |
 /// | anything else | `404` |
 ///
 /// [`reply_once`](Self::reply_once) answers the next request to a path with any status and body.
@@ -88,6 +95,11 @@ struct State {
     sessions: HashMap<String, TokenBuilder>,
     /// Refresh tokens already used (single use, like WorkOS's).
     used: HashSet<String>,
+    /// Refresh tokens of sessions that ended (a password reset ends every session of its user).
+    revoked: HashSet<String>,
+    /// Password reset tokens issued.
+    #[cfg(feature = "signin")]
+    resets: Vec<reset::Reset>,
     /// Counter for unique session IDs and refresh tokens.
     issued: u64,
     /// Magic codes, email verifications and pending sign-ins.
@@ -291,6 +303,14 @@ impl State {
             (&Method::POST, ["user_management", "sessions", "revoke"]) => {
                 (StatusCode::NO_CONTENT, Value::Null)
             }
+            #[cfg(feature = "signin")]
+            (&Method::POST, ["user_management", "password_reset"]) => {
+                self.create_password_reset(body)
+            }
+            #[cfg(feature = "signin")]
+            (&Method::POST, ["user_management", "password_reset", "confirm"]) => {
+                self.confirm_password_reset(body)
+            }
             _ => signin::route(self, method, &segments, body).unwrap_or_else(|| (
                 StatusCode::NOT_FOUND,
                 json!({ "code": "not_found", "message": format!("FakeWorkos has no route for {method} {path}") }),
@@ -338,6 +358,10 @@ impl State {
     }
 
     fn rotate(&mut self, refresh_token: &str, org: Option<&str>) -> (StatusCode, Value) {
+        if self.revoked.contains(refresh_token) {
+            // WorkOS's answer after a password reset (C0 spike).
+            return invalid_grant(StatusCode::BAD_REQUEST, "Session has already ended.");
+        }
         if refresh_token.is_empty() || !self.used.insert(refresh_token.to_owned()) {
             return invalid_grant(StatusCode::UNAUTHORIZED, "refresh token already used");
         }

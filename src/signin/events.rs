@@ -33,3 +33,30 @@ impl std::fmt::Debug for MagicCodeCreated {
             .finish()
     }
 }
+
+/// A password reset link to send (`POST {prefix}/forgot-password`, `signin::send_reset_link`).
+/// Dispatched only with `WORKOS_EMAILS=app`, and not for an unknown email. WorkOS created the
+/// reset token; the app mails the link: `mail::to(..).queue(..)` in the listener, since `url` and
+/// `token` let anyone set the password. Its `Debug` output hides both.
+#[derive(Clone, Event)]
+#[non_exhaustive]
+pub struct PasswordResetLinkCreated {
+    /// The address to send it to.
+    pub email: String,
+    /// The reset token (it lasts 15 minutes and works once).
+    pub token: String,
+    /// The app's reset page (`WORKOS_SIGNIN_RESET_PASSWORD_PAGE`, else `/reset-password`),
+    /// absolute, with `?token=`.
+    pub url: String,
+}
+
+/// The token and the link stay out of logs.
+impl std::fmt::Debug for PasswordResetLinkCreated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordResetLinkCreated")
+            .field("email", &self.email)
+            .field("token", &"[redacted]")
+            .field("url", &"[redacted]")
+            .finish()
+    }
+}

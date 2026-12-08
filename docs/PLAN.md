@@ -92,7 +92,7 @@ src/
 │  ├─ login.rs         GET  {prefix}/login: PKCE + state, redirect to AuthKit
 │  ├─ callback.rs      GET  {prefix}/callback: state check, code exchange, store sync, login, events
 │  ├─ logout.rs        POST {prefix}/logout: local logout + WorkOS logout URL                                  ⟲ Q17
-│  └─ account.rs       [v0.2, private stub in 0.1] password reset, email change, delete account (PHP parity)
+│  └─ account.rs       [v0.2, private stub in 0.1] email change, delete account (PHP parity); password reset moved to `signin` (C5)
 ├─ store/
 │  ├─ mod.rs           UserStore trait, Users<S> (the one UserProvider impl), WorkosUser, Profile
 │  ├─ memory.rs        [store-memory] MemoryStore: RwLock<HashMap>, seedable
@@ -185,7 +185,7 @@ WORKOS_COOKIE_PASSWORD=<64 hex>     # [session-sealed]; WORKOS_COOKIE_PREVIOUS_P
 | GET | `/workos/callback` | same | `routes::callback` | v0.1 |
 | POST | `/workos/logout` | same | `routes::logout` | v0.1 |
 | POST | `/webhooks/workos` | **no group** (`routing().routes`) | `webhooks::handle` | v0.2 |
-| POST | `/workos/account/{password,email,email/confirm,delete}` | web | `routes::account::*` | v0.2 |
+| POST | `/workos/account/{email,email/confirm,delete}` | web | `routes::account::*` | v0.2 |
 
 **Handlers and policies (session-laravel):**
 
@@ -577,7 +577,7 @@ Everything after M0 codes against the U1 stubs, so the parallel units can't inve
 | **W3 typed events** 🌿 | `UserCreated/Updated/Deleted`, `OrganizationMembership*`, `Session*`, `Organization*`, plus the generic `WorkosEvent`; dispatched with `dispatch_background` after the store write ⟲ Q9, Q11 | W1 stub | `event::fake()` sees the typed event for synced kinds and `WorkosEvent` for the rest; a failing listener doesn't change the 200 | 2 h |
 | **W4 Events API poller** | Schedule task `workos_sync_events` (opt-in), cursor in cache, `workos:sync-events` command ⟲ Q8 | W2 | Pages through `/events` from the cursor; shared `apply`; the dedupe makes a webhook+poller double delivery write once | 2 h |
 | **W5 store-model** 🌿 ✅ | `ModelStore<M>`, `WorkosModel` (async create/update hooks, `find_existing` + `link`), the provider-only setup through the app's own guard, the boot guard check, docs for the `password`/`remember_token` columns (L15) | v0.1 | Row (d) passes (`tests/model_store.rs`), also on Postgres | 2.5 h |
-| **W6 account passthroughs** 🌿 | Password-reset send, email change send/confirm, delete account (revoke session first), PHP parity | v0.1 | One integration test each against `FakeWorkos` | 2 h |
+| **W6 account passthroughs** 🌿 | Email change send/confirm, delete account (revoke session first), PHP parity. Password reset moved to the `signin` feature (`docs/design/custom-signin.md` C5) | v0.1 | One integration test each against `FakeWorkos` | 2 h |
 | **W7 docs + release** | Webhook setup (tunnels for local dev), a dedupe note for multi-server (needs a shared cache) | W1–W6 | Dry-run OK | 1 h |
 
 > ⟲ **If event source (Q8) is "webhook only":** drop W4.

@@ -204,6 +204,13 @@ pub struct Messages {
     /// The `status` flashed after `POST {prefix}/magic-code`, whether or not the email has an
     /// account.
     pub code_sent: String,
+    /// The status after `POST {prefix}/forgot-password`, for a known or unknown email alike
+    /// (`passwords.sent`).
+    pub reset_link_sent: String,
+    /// The status after a reset (`passwords.reset`).
+    pub password_reset: String,
+    /// Another reset link for the same email within a minute (`passwords.throttled`).
+    pub reset_throttled: String,
 }
 
 impl Default for Messages {
@@ -222,6 +229,9 @@ impl Default for Messages {
             denied: "We couldn't sign you in. Please contact support.".into(),
             other_method: "Your organization requires a different sign-in method.".into(),
             code_sent: "We sent a code to your email.".into(),
+            reset_link_sent: "We have emailed your password reset link.".into(),
+            password_reset: "Your password has been reset.".into(),
+            reset_throttled: "Please wait before retrying.".into(),
         }
     }
 }

@@ -8,9 +8,12 @@
 //! | POST | `/workos/email/verification-notification` | [`resend_verification`] | C3 |
 //! | POST | `/workos/magic-code` | [`send_magic_code`] (`WORKOS_SIGNIN_MAGIC_CODE=true`) | C3 |
 //! | POST | `/workos/magic-code/verify` | [`verify_magic_code`] (`WORKOS_SIGNIN_MAGIC_CODE=true`) | C3 |
+//! | POST | `/workos/forgot-password` | [`send_reset_link`] (`WORKOS_SIGNIN_PASSWORD`, default on) | C5 |
+//! | POST | `/workos/reset-password` | [`reset_password`] (`WORKOS_SIGNIN_PASSWORD`, default on; not guest-only) | C5 |
 //!
-//! Every route sits in the `web` group (session, CSRF) behind `RedirectIfAuthenticated`, and
-//! answers each request the way the framework answers a form:
+//! Every route sits in the `web` group (session, CSRF) behind `RedirectIfAuthenticated` (except
+//! `/reset-password`: a reset link may be opened signed in), and the step routes answer each
+//! request the way the framework answers a form:
 //! - a plain form or an Inertia visit gets a redirect, with flashed `errors` on failure;
 //! - a request that expects JSON gets `200 {"next": null, "redirect": …}` once signed in,
 //!   `200 {"next": "<step>", …props}` for the next step, or `422 {message, errors}`.
@@ -28,9 +31,11 @@ use crate::signin::{
 };
 
 mod magic;
+mod reset;
 mod verify;
 
 pub use self::magic::{send_magic_code, verify_magic_code};
+pub use self::reset::{reset_password, send_reset_link};
 pub use self::verify::{resend_verification, verify_email};
 
 /// Registers the sign-in routes that are on, under [`WorkosConfig::signin_prefix`]. The caller
@@ -40,6 +45,7 @@ pub(super) fn register(router: &mut laravel::routing::Router, config: &WorkosCon
         return;
     }
     let magic_code = config.signin.magic_code;
+    let password = config.signin.password;
     router
         .prefix(config.signin_prefix())
         .middleware(laravel::auth::RedirectIfAuthenticated)
@@ -50,7 +56,15 @@ pub(super) fn register(router: &mut laravel::routing::Router, config: &WorkosCon
                 router.post("/magic-code", send_magic_code);
                 router.post("/magic-code/verify", verify_magic_code);
             }
+            if password {
+                router.post("/forgot-password", send_reset_link);
+            }
         });
+    if password {
+        router.prefix(config.signin_prefix()).group(|router| {
+            router.post("/reset-password", reset_password);
+        });
+    }
 }
 
 /// The request's session: the routes are in the `web` group.

@@ -9,7 +9,8 @@
 //! - [`PendingSignIn`]: the pending step (verify email, TOTP, organization, …), as an extractor;
 //! - [`props`]: the sign-in page's props, a stable contract;
 //! - [`SignInError`]: WorkOS's sign-in errors mapped to field errors;
-//! - [`SigninConfig`](crate::config::SigninConfig): the `WORKOS_SIGNIN_*` settings, checked at boot.
+//! - [`SigninConfig`](crate::config::SigninConfig): the `WORKOS_SIGNIN_*` settings, checked at boot;
+//! - [`send_reset_link`] and [`reset_password`]: password reset (C5).
 //!
 //! The routes (`POST {prefix}/login`, `/register`, …) and the library calls (`signin::password`,
 //! …) come in the next units.
@@ -23,12 +24,14 @@ mod error;
 mod events;
 mod pending;
 mod props;
+mod reset;
 
 pub use self::continuation::{Factor, Organization, Step};
 pub use self::error::{AuthMethods, SignInError};
-pub use self::events::MagicCodeCreated;
+pub use self::events::{MagicCodeCreated, PasswordResetLinkCreated};
 pub use self::pending::{PENDING_KEY, PENDING_TTL, PendingSignIn, TotpEnrolment};
 pub use self::props::{AUTH_METHODS_FLASH, Methods, Props, props};
+pub use self::reset::{reset_password, send_reset_link};
 
 #[allow(
     unused_imports,
