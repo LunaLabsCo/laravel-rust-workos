@@ -242,6 +242,23 @@ impl FakeWorkos {
         }
     }
 
+    /// Panics if a request hit `path`, the opposite of [`assert_called`](Self::assert_called).
+    #[track_caller]
+    pub fn assert_not_called(&self, method: http::Method, path: &str) {
+        let count = self.count(method.clone(), path);
+        if count > 0 {
+            let bodies: Vec<Option<Value>> = self
+                .requests()
+                .into_iter()
+                .filter(|request| request.method == method && request.path == path)
+                .map(|request| request.body)
+                .collect();
+            panic!(
+                "expected no `{method} {path}` request to FakeWorkos; it received {count}: {bodies:?}"
+            );
+        }
+    }
+
     /// The fake as a shared transport.
     pub fn transport(&self) -> SharedTransport {
         Arc::new(self.clone())

@@ -32,6 +32,7 @@ All notable changes to this crate are documented here. The format follows [Keep 
 - **`WorkosApiStore::lazy(ttl)`.**
 - **`Error::UserConflict` (`403`):** `ModelStore` refuses a first-time WorkOS user whose email (or another unique value) a local user already has and `find_existing` didn't link, such as an unverified email. It used to fail with the database's `500`.
 - **`Profile::unverified()`** (`testing`): `profile("user_01", "ada@example.com").unverified()`.
+- **`FakeWorkos::assert_not_called(method, path)`**, the opposite of `assert_called`: it panics with the count and the bodies of the requests that hit the path.
 
 ### Changed
 

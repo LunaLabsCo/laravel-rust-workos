@@ -318,6 +318,33 @@ async fn assert_called_panics_when_not_called() {
     FakeWorkos::new(CLIENT).assert_called(Method::GET, "/events");
 }
 
+#[tokio::test]
+async fn assert_not_called_passes_for_another_method_or_path() {
+    let (fake, workos) = fake();
+    workos
+        .client()
+        .user_management()
+        .get_user("user_01")
+        .await
+        .expect_err("no such user");
+    fake.assert_not_called(Method::DELETE, "/user_management/users/user_01");
+    fake.assert_not_called(Method::GET, "/user_management/users/user_02");
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = "expected no `GET /user_management/users/user_01` request to FakeWorkos; it received 1"
+)]
+async fn assert_not_called_panics_when_called() {
+    let (fake, workos) = fake();
+    let _ = workos
+        .client()
+        .user_management()
+        .get_user("user_01")
+        .await;
+    fake.assert_not_called(Method::GET, "/user_management/users/user_01");
+}
+
 #[test]
 fn jwks_matches_the_key() {
     let jwks = keys::jwks();
