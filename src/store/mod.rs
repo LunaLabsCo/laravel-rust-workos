@@ -59,9 +59,17 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// `first last`, like PHP's `createUsing` (`None` when both are unset).
+    /// `first last`, like PHP's `createUsing`, skipping a blank part (`None` when both are blank).
+    ///
+    /// PHP joins the raw values, which gives `" "` for a user with no name; this doesn't.
     pub fn name(&self) -> Option<String> {
-        todo!("U4: join first_name and last_name")
+        let parts: Vec<&str> = [self.first_name.as_deref(), self.last_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 }
 
@@ -194,20 +202,20 @@ impl<S: UserStore> UserProvider for Users<S> {
     }
 
     /// WorkOS users don't log in with a password.
-    async fn find_for_login(&self, login: &str) -> laravel::Result<Option<S::User>> {
+    async fn find_for_login(&self, _login: &str) -> laravel::Result<Option<S::User>> {
         Ok(None)
     }
 
     async fn update_password(
         &self,
-        user: &S::User,
-        password: &PasswordHash,
+        _user: &S::User,
+        _password: &PasswordHash,
     ) -> laravel::Result<()> {
         Ok(())
     }
 
     /// `Auth::logout` always calls this; WorkOS owns sessions, so it's a no-op.
-    async fn update_remember_token(&self, user: &S::User, token: &str) -> laravel::Result<()> {
+    async fn update_remember_token(&self, _user: &S::User, _token: &str) -> laravel::Result<()> {
         Ok(())
     }
 }

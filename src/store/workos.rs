@@ -1,15 +1,50 @@
+use std::time::Duration;
+
+use laravel::cache;
 use laravel::container::Container;
+use serde::{Deserialize, Serialize};
 
 use super::{Profile, Synced, UserStore, WorkosUser};
 use crate::client::Workos;
+use crate::config::WorkosConfig;
+
+/// How long the "this app has seen the user" marker lives: long enough to stand in for PHP's local
+/// row, so [`UserRegistered`](crate::events::UserRegistered) fires once per user, not once per TTL.
+const SEEN_TTL: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
 /// Users straight from WorkOS, with no local table: `find` reads the laravel cache
 /// (`workos:user:{id}`, `WORKOS_USER_CACHE_TTL`) and calls `user_management().get_user` only on a
 /// miss. The app picks the cache driver.
+///
+/// - A user WorkOS doesn't know (`404`) is cached as missing for the same TTL, so a deleted user
+///   with a live session doesn't cost an API call per request. Other errors aren't cached.
+/// - [`sync`](UserStore::sync) (the callback) writes the fresh profile to the cache, so the first
+///   request after login makes no API call. It returns [`Synced::Created`] the first time the app
+///   sees the WorkOS ID, tracked by a long-lived `workos:user:{id}:seen` cache marker. Flushing
+///   the cache makes every user "new" once more. With the in-memory cache (the framework default)
+///   a restart counts as a flush and each process tracks users on its own, so apps that act on
+///   `UserRegistered` should use a shared, persistent cache store (redis or database).
 #[derive(Clone, Debug)]
 pub struct WorkosApiStore {
     workos: Workos,
     ttl: std::time::Duration,
+}
+
+/// What the cache holds under [`WorkosApiStore::cache_key`]. Not `Option`, because a cached JSON
+/// `null` would read back as a miss.
+#[derive(Serialize, Deserialize)]
+enum Cached {
+    Found(WorkosUser),
+    Missing,
+}
+
+impl Cached {
+    fn into_user(self) -> Option<WorkosUser> {
+        match self {
+            Self::Found(user) => Some(user),
+            Self::Missing => None,
+        }
+    }
 }
 
 impl WorkosApiStore {
@@ -22,24 +57,71 @@ impl WorkosApiStore {
     pub fn cache_key(workos_id: &str) -> String {
         format!("workos:user:{workos_id}")
     }
+
+    /// The cache key of the marker that records the app has seen a WorkOS user ID.
+    fn seen_key(workos_id: &str) -> String {
+        format!("workos:user:{workos_id}:seen")
+    }
+
+    /// The service.
+    pub fn workos(&self) -> &Workos {
+        &self.workos
+    }
+
+    /// How long a user stays cached.
+    pub fn ttl(&self) -> std::time::Duration {
+        self.ttl
+    }
+
+    async fn fetch(&self, workos_id: &str) -> laravel::Result<Cached> {
+        match self
+            .workos
+            .client()
+            .user_management()
+            .get_user(workos_id)
+            .await
+        {
+            Ok(user) => Ok(Cached::Found(WorkosUser::from(&Profile::from(user)))),
+            Err(workos::Error::Api(api)) if api.status == 404 => Ok(Cached::Missing),
+            Err(error) => Err(crate::Error::from(error).into_laravel()),
+        }
+    }
 }
 
 impl UserStore for WorkosApiStore {
     type User = WorkosUser;
 
     async fn build(container: &Container) -> laravel::Result<Self> {
-        todo!("U4: resolve Workos + config ttl")
+        let workos = container.resolve::<Workos>().await?;
+        let ttl = container.config().section::<WorkosConfig>().user_cache_ttl;
+        Ok(Self::new(Workos::clone(&workos), ttl))
     }
 
     async fn find(&self, id: &String) -> laravel::Result<Option<WorkosUser>> {
-        todo!("U4: cache::remember, get_user on a miss; 404 → None")
+        self.find_by_workos_id(id).await
     }
 
     async fn find_by_workos_id(&self, workos_id: &str) -> laravel::Result<Option<WorkosUser>> {
-        todo!("U4: same as find")
+        let cached = cache::remember(&Self::cache_key(workos_id), self.ttl, || {
+            self.fetch(workos_id)
+        })
+        .await?;
+        Ok(cached.into_user())
     }
 
     async fn sync(&self, profile: &Profile) -> laravel::Result<Synced<WorkosUser>> {
-        todo!("U4: put the profile in the cache; Created when it wasn't cached")
+        let user = WorkosUser::from(profile);
+        cache::put(
+            &Self::cache_key(&user.id),
+            Cached::Found(user.clone()),
+            self.ttl,
+        )
+        .await?;
+        let first_time = cache::add(&Self::seen_key(&user.id), true, SEEN_TTL).await?;
+        Ok(if first_time {
+            Synced::Created(user)
+        } else {
+            Synced::Existing(user)
+        })
     }
 }
