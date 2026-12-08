@@ -137,7 +137,7 @@ impl WorkosModel for User {
 }
 ```
 
-On the callback, the user with the WorkOS ID is updated; otherwise a user from `find_existing` is linked (its `workos_id` is written, so later sign-ins find it directly); otherwise a user is created and `UserRegistered` fires. `find_existing` defaults to `None`, like PHP, which never links. A user that `find_existing` returns but that is already linked to a different WorkOS user is refused (a `500`), never relinked.
+On the callback, the user with the WorkOS ID is updated; otherwise a user from `find_existing` is linked (its `workos_id` is written, so later sign-ins find it directly); otherwise a user is created and `UserRegistered` fires. `find_existing` defaults to `None`, like PHP, which never links. A user that `find_existing` returns but that is already linked to a different WorkOS user is refused (a `500`), never relinked. Likewise, a WorkOS user with an unverified email that an existing user already has isn't linked: creating them breaks your unique `email` index, so that sign-in fails with a `500` instead of reaching the existing account.
 
 **3. Our provider, next to your guard:**
 

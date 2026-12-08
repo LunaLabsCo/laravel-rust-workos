@@ -459,15 +459,56 @@ async fn the_provider_fails_at_boot_without_a_guard_for_the_stores_user() {
     assert!(error.contains("ModelStore<User>"), "{error}");
 }
 
-#[test]
-fn with_workos_still_works_in_a_new_app() {
-    let app = Application::configure()
+/// A new app: `with_workos::<ModelStore<User>>()` registers the guard over our `Users<ModelStore<User>>`
+/// provider, so `ModelStore::find` loads the session's user.
+fn create_new_app() -> Application {
+    let fake = FakeWorkos::new(CLIENT).user(profile("user_new", "new@example.com"));
+    let builder = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env(
+            "APP_KEY",
+            "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        )
+        .with_env("WORKOS_CLIENT_ID", CLIENT)
+        .with_env("WORKOS_API_KEY", "sk_test_123")
+        .with_env("WORKOS_REDIRECT_URL", "http://localhost/workos/callback")
         .with_env("DATABASE_URL", database_url())
         .with_migrations(users_table())
+        .refresh_database()
         .with_workos::<ModelStore<User>>()
-        .create();
-    drop(app);
+        .with_routing(|routing, _| {
+            routing.web(|r| {
+                r.get("/dashboard", dashboard).middleware(Authenticate);
+                r.get("/member", member).middleware(Authenticate);
+            });
+        });
+    TestWorkos::install(builder, &fake).create()
+}
+
+#[laravel::test(app = create_new_app)]
+async fn with_workos_works_in_a_new_app(app: Application) {
+    app.get("/dashboard")
+        .await
+        .assert_redirect_to("/workos/login");
+
+    let signed_in = sign_in(&app, "user_new").await;
+    let user = User::first_where(User::workos_id.eq("user_new"))
+        .await
+        .unwrap()
+        .expect("created");
+    signed_in.assert_authenticated_as(&user);
+
+    // Our provider's `find` (`ModelStore::find`) loads the user from the session.
+    app.get("/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_see(&format!("dashboard for new@example.com ({})", user.id));
+    app.get("/member")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_see("member new@example.com user_new");
 }
 
 /// The app's existing test suite, with our provider added but no `WORKOS_*` set.
