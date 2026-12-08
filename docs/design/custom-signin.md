@@ -1,6 +1,6 @@
 # Design: your own sign-in screens, with WorkOS behind them
 
-Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C3 (the verify-email step and magic codes: `src/routes/signin/`), C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`) and C7 (organizations, SSO, OAuth buttons, `WORKOS_LOGOUT=revoke`). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)**, **(C1)**, **(C3)**, **(C5)** or **(C7)**.
+Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C2 (password sign-in: `POST /login`, `DELETE /pending`, the library calls and their `Outcome`), C3 (the verify-email step and magic codes: `src/routes/signin/`), C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`) and C7 (organizations, SSO, OAuth buttons, `WORKOS_LOGOUT=revoke`). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)**, **(C1)**, **(C2)**, **(C3)**, **(C5)** or **(C7)**.
 
 Today the crate does only hosted AuthKit: `GET /workos/login` redirects to WorkOS, and `GET /workos/callback` comes back with a code. This design adds a second way in. The app renders its own sign-in, sign-up, reset and code screens. The crate turns what those screens post into WorkOS User Management API calls, keeps the multi-step state, and signs the user in through the same `SessionLogin` path the callback uses.
 
@@ -197,7 +197,17 @@ The crate ships three layers:
 
    The app's form data is never carried through a pending step. `return_to` must be same-origin (the callback's `same_origin` check).
 
-   The other library functions are `signin::password`, `send_magic_code`, `magic_code`, `verify_email`, `totp`, `select_organization`, `radar_code`, `send_reset_link` and `reset_password`. Each returns `Result<Outcome, SignInError>`. **(C5)** The two reset functions sign no one in, so they return no `Outcome`: `send_reset_link(&request, email) -> Result<(), SignInError>` and `reset_password(token, password) -> Result<Profile, SignInError>` (the WorkOS user, as Laravel Rust's `Passwords::reset` returns the user). A throttle's cache or an event listener failing inside a library call is `SignInError::Framework(laravel::Error)`, which keeps its own status. `SignInError` converts into an `InvalidInput` (field errors) or a server error (§6).
+Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C3 (the verify-email step and magic codes: `src/routes/signin/`), C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`) and C7 (organizations, SSO, OAuth buttons, `WORKOS_LOGOUT=revoke`). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)**, **(C1)**, **(C3)**, **(C5)** or **(C7)**.
+
+   **(C2)** As built for `signin::password`:
+   - **The call takes the `Request` by value**, not `&request`: the login needs the request's `Parts` (`Auth::of`), and `Request::parts()` is crate-private (FW-2). So `signin::password(request, &email, &password).return_to(url).await`.
+   - **`Outcome` is `SignedIn(Done)` or `Pending(Next)`**, `#[non_exhaustive]`, so a match ends with `other => other.into_response()`. Each answers with `into_response()`, no request needed: the call records whether the request expects JSON, and builds a pending step's JSON props, before it gives the request up. `Done::redirect()` is where it goes; `Next::step()`, `pending()` and `page()` describe the step.
+   - **One set of tails.** `signin::outcome::{finish, pend, next}` (crate-internal) sign in and store the next step, for every library call and so every route.
+   - **C3's and C7's steps have their library calls too:** `signin::verify_email(request, code)`, `signin::magic_code(request, code)`, `signin::send_magic_code(request, email)` (with `.invitation_token(..)` and `.return_to(..)`) and `signin::select_organization(request, organization_id)`. Their routes are now thin: they validate, throttle, check the step (`409`/redirect for another step), call the library, and answer through one helper (`answer` in `src/routes/signin/mod.rs`): an error that ended the pending sign-in is "start again" on the login page, and `sso_required` and auth methods go through C7's `elsewhere`. C3's `answer_grant`, `signed_in`, `next_step`, `step_response` and `code_failed` are gone; the wrong-code count lives in the library (`signin::codes`). A library caller gets that error as `SignInError::TooManyAttempts` or `PendingExpired` (`ends_pending()` is true; the state is already forgotten). No pending sign-in on the call's step is `PendingExpired` too.
+   - A `return_to` on another origin is a `500` (the app's bug), checked before WorkOS is called.
+   - The call doesn't throttle, like Laravel's `Auth::attempt`; the route does.
+   - **`sso_required` and auth methods are errors in the library** (`SignInError::SsoRequired`, `AuthMethodsRequired`), not an `Outcome`: the app's handler decides, and the routes follow them with `elsewhere`. A later version may add an `Outcome` for the SSO redirect.
+   - A failure on the app's side inside a library call (the user store, a listener, no session, a cross-origin `return_to`) is C5's `SignInError::Framework`.
 3. **`PendingSignIn`, the props contract** (§4.3): an extractor whose `Serialize` output is the props the app passes to `inertia::render`. It covers the step, the email, the factors, the organizations, the TOTP QR code, the allowed methods, and whether sign-up and magic codes are on. The pending token is never serialized.
 
 Rejected:
@@ -244,7 +254,8 @@ Notes on the table:
 - **SSO and auth-method errors carry no pending token.**
   - On `sso_required`, POST `/login` redirects to WorkOS's SSO through the first connection, with `login_hint=<email>`. **(C7)** Straight to WorkOS's authorization URL (a new `LoginState`, the same `return_to`), not through `GET {prefix}/login?connection_id=`: that link is a `404` unless `WORKOS_SIGNIN_SSO=true` (§3.3), which is off by default. The connection ID comes from WorkOS, not the visitor, so the allow-list doesn't apply. Inertia gets the `409` location; JSON gets `200 {"next": "sso", "redirect": url}`.
   - On `organization_authentication_methods_required`, it answers `invalid!(email => "Your organization requires a different sign-in method.")` and flashes `auth_methods`, which `props` exposes as `auth_methods` so the page shows only the allowed buttons. JSON gets `next: "methods"`. **(C7)** The pending sign-in is forgotten and the redirect goes to the login page, not `back()`; JSON is `422 {message, errors, "next": "methods", auth_methods}`. The page has no connection IDs for SSO buttons here (the body's `sso_connection_ids` aren't exposed): an organization-SSO button is `GET {prefix}/login?organization_id=…` and needs `WORKOS_SIGNIN_SSO` or AuthKit.
-  - **(C7)** The same answers apply on every route that calls WorkOS and on the callback: `elsewhere` in `src/routes/signin/mod.rs`, which C3's `code_failed` calls, so the code steps, `POST /organization` and the callback all get them. C2's `POST /login` should send its errors through it too.
+  - **(C7)** The same answers apply on every route that calls WorkOS and on the callback: `elsewhere` in `src/routes/signin/mod.rs`. **(C2)** The routes reach it through `answer`, so the code steps, `POST /organization` and `POST /login` all get them, and the callback calls it directly. From `POST /login`, `login_hint` is the email typed and the SSO login lands on the intended URL (the callback reads only its login's previous URL, so the route passes the intended one, leaving it in the session).
+- **(C2) `DELETE /pending`** answers `303` to the login page (`303` so a browser or Inertia follows with a `GET`), or `204` to JSON. It stays registered when `WORKOS_SIGNIN_PASSWORD=false`; `WORKOS_SIGNIN_ROUTES=false` removes it with the others.
 - **`remember`.** The `remember` checkbox is **not supported**. The framework's remember cookie would bring a user back without WorkOS tokens, and so without a `Member`. The session's life is the Laravel session plus WorkOS's refresh-token lifetime (dashboard setting). **(Deviation from Breeze)**, recorded in §11.
 - **Success redirect.** Success uses `Redirect::intended(WORKOS_HOME)`, Breeze's `redirect()->intended(...)`, not the callback's "previous URL". For a POST from the login page, the previous URL *is* the login page, while `Authenticate` already stored the intended URL. The `GET /login` path keeps PHP's previous-URL rule.
 
@@ -359,6 +370,7 @@ async fn login_page(pending: Option<PendingSignIn>, request: Request) -> laravel
 - **(C1)** `Option<PendingSignIn>` is `None` when nothing is pending or it expired (an expired state is forgotten on read). The required `PendingSignIn` redirects to the login page instead.
 - **(C1)** `methods.providers` lists the whole allow-list, `authkit` included; the page decides which buttons to draw.
 - **(C1)** The login-page default comes from `WORKOS_SIGNIN_LOGIN_PAGE`, else `/login`. Reading the app's `#[auth::page(..)]` marks for the defaults (§3.2) lands with the routes in C2.
+- **(C2)** It didn't: a mark can't be turned into a URL with public API. `AuthConfig`'s `Debug` names the marked handler, but the registry's login page is crate-private and `url::route` needs the handler itself (FW-16). The defaults stay `WORKOS_SIGNIN_*_PAGE`, else `/login` (Breeze's path, and ludus's). An app whose login page is elsewhere sets `WORKOS_SIGNIN_LOGIN_PAGE`.
 - `totp` is present only for `two-factor-enrol`. It is created on the first read (§5.6) and is never flashed or logged.
 - `auth_methods` carries the flashed `organization_authentication_methods_required` payload.
 
@@ -382,6 +394,13 @@ Every grant call passes `ip_address = request.ip()` (honours `TRUSTED_PROXIES`) 
    - On `invalid_credentials`, or on any not-found or unknown-user code: `rate_limit::hit`, then `invalid!(email => "These credentials do not match our records.")` (`auth.failed`). It's the same message whether the email exists or not.
    - On a continuation: §4.
    - On success: `rate_limit::clear`, then `complete_sign_in`, then `Redirect::intended`.
+
+**(C2)** As built:
+- The key is `workos:login:{email}|{ip}`, five **failed** attempts a minute (`check`, then `hit` only on `invalid_credentials`). A correct password that leads to a step clears the count too, as Breeze clears it once `Auth::attempt` succeeds.
+- The throttle answer, from the app or from WorkOS (`429`, with its `Retry-After`), is `email => "Too many login attempts. Please try again in N seconds."`, `N` rounded up.
+- `Redirect::intended` is the crate's own: the framework's takes a fallback *handler*, and `WORKOS_HOME` is a URL. It pulls `url.intended` (same-origin only), else `WORKOS_HOME`.
+- A new attempt forgets any pending sign-in first.
+- Not in C2: `invitation_token` (C4), `signals_id` (C8), and the `sso_required` redirect and `auth_methods` flash (C7). Until C7 they answer the `other_method` field error.
 
 ### 5.2 Sign-up (`register`)
 
@@ -443,7 +462,7 @@ Organization *switching* is out of scope (Q5). Selection at sign-in is not, beca
 
 **(C7)** As built (`routes::select_organization`):
 - An ID the pending state didn't list is `validation.in` on `organization_id`, without asking WorkOS; a missing one is the framework's `required`. The pending state stays for another try.
-- The organization's policies can answer the selection with a continuation (MFA: C3's `next_step` keeps `return_to` and the invitation), with `sso_required` or with `organization_authentication_methods_required` (§3.1).
+- The organization's policies can answer the selection with a continuation (MFA: the next step keeps `return_to` and the invitation), with `sso_required` or with `organization_authentication_methods_required` (§3.1).
 - A step mismatch redirects to the pending step's page (JSON: `409 {"next": step}`); nothing pending redirects to the login page with "Your sign-in expired" (§4.2). This is C3's `pending_on` guard, shared by every step route.
 - The library function `signin::select_organization` waits for the `Outcome` type (§2), which no unit has built yet.
 
@@ -527,6 +546,7 @@ Implementation:
 - The public `crate::Error` does not change. The callback calls `Continuation::from_workos(&error)` first, and only then `Error::from_code_exchange`.
 - Messages are English Laravel defaults, overridable in config: `config.section_mut::<WorkosConfig>().signin.messages.failed = "…"` in `with_config`. Ludus needs Portuguese, and Laravel Rust 0.2's docs describe no translation layer. **(C1)** Config, not a `signin::messages(…)` service: `From<SignInError> for laravel::Error` is synchronous and can read config, but not resolve a container service.
 - **(C1)** Some codes mean different things on different calls (a `404` is an unknown email on sign-in but a dead token on a reset; `invalid_grant` is a bad code on a step but a bad token on a reset), so the mapping takes the call's kind (`Action`: sign-in, code step, register, send, reset, organization).
+- **(C2)** C5's `SignInError::Framework(laravel::Error)` also carries a failure on the app's side after WorkOS answered (the store, a listener, the session) or a misused call (no session, a cross-origin `return_to`), with its own status.
 - **(C1)** `SignInError` deliberately isn't a `std::error::Error`: the framework's blanket `From<E: Error>` would turn it into a `500` on `?`. Its own `From<SignInError> for laravel::Error` keeps the field errors.
 
 ---
@@ -620,6 +640,12 @@ The tokens from every grant are the same WorkOS session tokens (same `sid`, rota
   - `sign_in_with_password(&app, email, password)` posts to the real route with the CSRF cookie and returns the response, like `sign_in`;
   - `pending(&app, Step::TwoFactor, &fake)` seeds a pending session for page tests;
   - `assert_pending(&response, Step::VerifyEmail)`.
+- **(C2) As built:**
+  - A user with a password is `FakeWorkos::user_with_password(profile(..), "secret")`, not `profile(..).password(..)`: `Profile` is the store's type, and the fake keeps the passwords itself.
+  - The password grant (in `testing/fake/signin.rs`, next to C3's grants) matches the email in any case, answers `400 invalid_credentials` for an unknown email, a user without a password or a wrong one (C0), and C3's `403 email_verification_required` for an `.unverified()` user, whose pending token C3's email-verification grant accepts (tested end to end: password → emailed code → signed in). A right password then follows C7's `FakeWorkos::organizations` as a code exchange does (one membership signs in to it; several answer `organization_selection_required`, whose token `POST /organization` accepts), and `FakeWorkos::next_password_grant(Continue::…)` queues C7's `sso_required` or auth-methods bodies for it. Those are the bodies C0 measured on the code exchange; the password grant's own are unmeasured.
+  - One-shot answers use C3's `reply_once(Method::POST, "/user_management/authenticate", status, body)` (a continuation body, a `429`, a `500`). C2 had built `next_authenticate(Reply::…)` in parallel and dropped it at the rebase, so there is one mechanism. `reply_once` sends no `Retry-After`, so a WorkOS `429` in tests reads as "60 seconds".
+  - `sign_in_with_password(&app, email, password)` (a `testing::PasswordLogin`) posts a same-origin form (`Sec-Fetch-Site`), with `.from(&response)` and `.header(..)` like `sign_in`.
+  - The test client skips CSRF (as Laravel's does in tests), so CSRF on these routes is the `web` group's, not tested here.
 - **Tests per unit** (§12) go through the routes for all three response kinds:
   - Inertia (`X-Inertia` → redirect + `errors`);
   - plain web (redirect + flashed `errors`);
@@ -706,7 +732,7 @@ Ludus's own auth code shrinks to its domain.
 | Library callers set `return_to`; app form data is never carried through a pending step | A step finishing on the crate's route would otherwise skip the app's domain step (ludus's invite claim) |
 | Forgot-password always answers "sent" | Matches Laravel Rust's broker (silent for unknown emails); **deviation** from Breeze, which reveals |
 | Sign-up reveals "email taken" | Breeze's `unique`; WorkOS can't send "you already have an account", so hiding it would just lose users. Throttled |
-| Pending state: one session key, 15-minute expiry (C0) checked on read, `pull` before login; no regenerate until the login | WorkOS states no token lifetime; the session has no per-value TTL; a mid-flow regenerate would break `fetch` clients' CSRF token, and the login regenerates anyway |
+| Pending state: one session key, 15-minute expiry **(C0)** checked on read, `pull` before login; no regenerate until the login | WorkOS states no token lifetime; the session has no per-value TTL; a mid-flow regenerate would break `fetch` clients' CSRF token, and the login regenerates anyway |
 | Continuations parsed from `raw_body` into our own structs, before `crate::Error` | SDK models drop the token; keeps `crate::Error` stable |
 | User-route WorkOS 4xx → field errors (§6); callback keeps 4xx → 500 | On these routes the visitor caused them |
 | `GET /login` provider/connection allow-list | Otherwise crafted links pick any provider or connection in the environment |

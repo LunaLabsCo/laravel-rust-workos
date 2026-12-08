@@ -10,6 +10,10 @@
 //! | POST | `/workos/reset-password` | [`reset_password`] (`signin`) |
 //! | POST | `/workos/organization` | [`select_organization`] (`signin` feature) |
 //!
+//! With the `signin` feature, the custom sign-in routes (`POST {prefix}/login`, the code steps,
+//! `DELETE {prefix}/pending`, …) sit under `WORKOS_SIGNIN_PREFIX` (default: the same prefix);
+//! `WORKOS_SIGNIN_ROUTES=false` turns them off.
+//!
 //! In session-laravel they sit in the `web` group; in session-sealed they have no group.
 //! `WORKOS_ROUTES=false` registers none of them. There is no organization-switch route in v0.1 (Q5).
 //!
@@ -39,13 +43,15 @@ mod logout;
 mod signin;
 
 pub use self::callback::callback;
+#[cfg(feature = "signin")]
+pub(crate) use self::login::INTENDED_KEY;
 pub use self::login::login;
 pub use self::logout::logout;
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
 pub use self::signin::{
-    resend_verification, reset_password, select_organization, send_magic_code, send_reset_link,
-    verify_email, verify_magic_code,
+    forget_pending, password_login, resend_verification, reset_password, select_organization,
+    send_magic_code, send_reset_link, verify_email, verify_magic_code,
 };
 
 /// Registers our routes on `routing`, under `config.routes.prefix`, unless `config.routes.enabled`

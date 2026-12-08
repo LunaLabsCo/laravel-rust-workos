@@ -12,23 +12,45 @@
 //! - [`SigninConfig`](crate::config::SigninConfig): the `WORKOS_SIGNIN_*` settings, checked at boot;
 //! - [`send_reset_link`] and [`reset_password`]: password reset (C5).
 //!
-//! The routes (`POST {prefix}/login`, `/register`, …) and the library calls (`signin::password`,
-//! …) come in the next units.
+//! **The library calls** sign in from the app's own handlers, and the routes are built on them.
+//! Each returns an [`Outcome`] (signed in, or the next step) or a [`SignInError`]:
+//!
+//! | Call | Route |
+//! | --- | --- |
+//! | [`password`] (C2) | `POST {prefix}/login` |
+//! | [`verify_email`] (C3) | `POST {prefix}/email/verify` |
+//! | [`send_magic_code`], [`magic_code`] (C3) | `POST {prefix}/magic-code`, `/magic-code/verify` |
+//! | [`select_organization`] (C7) | `POST {prefix}/organization` |
+//!
+//! `sso_required` and `organization_authentication_methods_required` come back as
+//! [`SignInError::SsoRequired`] and [`SignInError::AuthMethodsRequired`]; the routes follow them
+//! (an SSO login, or the login page with the allowed methods).
+//!
+//! `DELETE {prefix}/pending` forgets a pending sign-in ("use another account"). The other routes
+//! (`/register`, TOTP, …) come in the next units.
 
 // The crate-internal halves (classify, the pending store) are for the routes of C2–C8.
 #![allow(dead_code, reason = "the sign-in routes (C2–C8) call these")]
 
+mod codes;
 pub(crate) mod config;
 mod continuation;
 mod error;
 mod events;
+mod organization;
+mod outcome;
+mod password;
 mod pending;
 mod props;
 mod reset;
 
+pub use self::codes::{CodeSignIn, MagicCodeRequest, magic_code, send_magic_code, verify_email};
 pub use self::continuation::{Factor, Organization, Step};
 pub use self::error::{AuthMethods, SignInError};
 pub use self::events::{MagicCodeCreated, PasswordResetLinkCreated};
+pub use self::organization::{OrganizationSelection, select_organization};
+pub use self::outcome::{Done, Next, Outcome};
+pub use self::password::{PasswordSignIn, password};
 pub use self::pending::{PENDING_KEY, PENDING_TTL, PendingSignIn, TotpEnrolment};
 pub use self::props::{AUTH_METHODS_FLASH, Methods, Props, props};
 pub use self::reset::{reset_password, send_reset_link};
@@ -43,6 +65,11 @@ pub(crate) use self::continuation::Continuation;
     reason = "used by the sign-in routes (C2+) and the tests"
 )]
 pub(crate) use self::error::{Action, classify};
+#[allow(
+    unused_imports,
+    reason = "used by the sign-in routes (C2+) and the tests"
+)]
+pub(crate) use self::outcome::{finish, next, pend};
 #[allow(
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"

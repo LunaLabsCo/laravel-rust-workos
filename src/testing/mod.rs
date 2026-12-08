@@ -20,6 +20,8 @@ mod fake;
 pub mod keys;
 mod mint;
 #[cfg(feature = "signin")]
+mod password;
+#[cfg(feature = "signin")]
 mod pending;
 mod sign_in;
 
@@ -31,6 +33,9 @@ pub use self::acting::{ActingAsMember, MemberBuilder, session_with_tokens};
 pub use self::fake::PasswordResetLink;
 pub use self::fake::{Continue, FakeWorkos, Outcome, RecordedRequest};
 pub use self::mint::TokenBuilder;
+#[cfg(feature = "signin")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+pub use self::password::{PasswordLogin, sign_in_with_password};
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
 pub use self::pending::PendingBuilder;

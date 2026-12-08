@@ -30,7 +30,10 @@ pub(crate) async fn answer(
         let mut state = PendingState::from_continuation(continuation, "", crate::signin::now());
         state.return_to = previous_url;
         crate::signin::store(session, &state);
-        return Ok(super::step_response(request, state, None).await);
+        return Ok(crate::signin::next(request, state, None)
+            .await
+            .map(crate::signin::Next::into_response)
+            .map_err(laravel::Error::from));
     }
     let workos::Error::Api(api) = &error else {
         return Err(error);
@@ -48,7 +51,7 @@ pub(crate) async fn answer(
     };
     let error = SignInError::from_workos(error, Action::SignIn);
     Ok(
-        match super::elsewhere(request, session, error, restart).await {
+        match super::elsewhere(super::Asks::of(request), session, error, restart).await {
             Ok(answer) => answer,
             Err(error) => Err(error.into()),
         },
