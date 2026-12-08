@@ -1,0 +1,9 @@
+[package]
+name = "demo"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+laravel-rust = { version = "=0.2.0", default-features = false }
+laravel-rust-workos = { path = "../..", default-features = false, features = ["session-laravel", "store-memory", "testing"] }

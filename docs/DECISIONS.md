@@ -1,0 +1,53 @@
+# Design decisions (user answers)
+
+These override the "recommended" assumptions marked ⟲ in PLAN.md.
+
+## Sealed-session login (Q13–Q17), answered 2026-12-07
+- Q13 How session-sealed authenticates: **RequestGuard + our SealedSession middleware** (recommended).
+- Q14 What `Authenticated<U>` holds: **token claims plus name/email/avatar profile from the cookie** (recommended).
+- Q15 Refresh and logout: **like the PHP package** — refresh when the access token has expired; on ANY refresh
+  or validation failure, clear the session/cookie and log the user out. (Differs from the recommendation, which
+  kept the cookie and returned 503 on WorkOS/JWKS outages.)
+- Q16 Sealing key: **WorkOS cookie password plus a list of previous passwords for rotation**; cookie excluded
+  from the framework's EncryptCookies (recommended).
+- Q17 Logout: **clear the cookie and redirect to WorkOS's logout URL** (recommended).
+
+## Standing rule (user, 2026-12-07)
+Follow what the PHP package `laravel/workos` does, unless it conflicts with Rust or Laravel Rust.
+Where the PHP package has no equivalent behaviour, use the plan's recommendation.
+
+## Org roles and permissions (Q3–Q7)
+- Q3 How claims reach policies: **`Member<U>` wrapper** (recommended; PHP has no roles support, so no PHP precedent).
+- Q4 Source of roles/permissions: **access token only** (matches PHP, which only reads the token).
+- Q5 Org switching: **no switching in v1** (PHP has none). Drop the refresh-with-organization_id switch from v0.1.
+- Q6 No org / bad claims: **each policy decides; org is optional** (PHP's organizationId is nullable and nothing
+  enforces it). No `RequireOrganization` middleware in v0.1. Claims that fail to verify log the user out (Q15, PHP).
+- Q7 v1 scope: **string checks only** (no `fga`, no typed permissions in v1).
+
+## Webhook user sync (Q8–Q12) — PHP has no webhook code, so the recommendations stand
+- Q8 Webhook + Events API poller, both feeding one `Sync::apply`.
+- Q9 Inline store sync (5xx on store error so WorkOS retries), app events via `dispatch_background`.
+- Q10 Cache dedupe by event id + `updated_at` guard, tombstone after delete.
+- Q11 Typed events + generic fallback.
+- Q12 `webhooks` Cargo feature, works on every store. `user.deleted` removes the local row only when
+  `sync.delete = true`; `user.created` does not create rows for users who never logged in.
+
+## Plan (Q18–Q20)
+- Q18 Crate name: **`laravel-rust-workos`** (the repo name), lib `laravel_workos`, with an "unaffiliated
+  community package" notice in the description and README.
+- Q19 Dependencies: accept aws-lc-rs; exact pins `laravel-rust = "=0.2.0"`, `workos = "=3.7.0"`; ask WorkOS
+  upstream for a ring backend.
+- Q20 Next: **scaffold M0 + v0.1 now**.
+
+## U0 spike follow-up (2026-12-07)
+- Member test presets on `Authenticate` routes: **both** — the session middleware copies a preset member to the
+  session guard's `User` (web routes), and ship `testing::acting_as_member(&m)` that presets both types.
+  Rationale: in PHP, `actingAs($user)` just works on `auth` routes; plain `acting_as` should too.
+- Drop the `CurrentMember<U>` extension: `RequestUser::insert` alone is enough (spike point 1).
+- Middleware logout uses the http::Request round-trip workaround from the spike (spike point 3).
+
+## U1 follow-up (2026-12-07)
+- Failed verify/refresh response (Q15): **log out and redirect to `/`**, like PHP's `ValidateSessionWithWorkOS`.
+  (U7 may return 401 instead for requests that expect JSON, matching Laravel's own convention.)
+- License: **MIT**, like `laravel/workos` and laravel-rust.
+- Commit `Cargo.lock`.

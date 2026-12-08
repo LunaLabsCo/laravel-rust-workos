@@ -1,0 +1,10 @@
+/target
+**/target
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-journal
+.DS_Store
+.idea/
+.vscode/

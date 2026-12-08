@@ -1,0 +1,390 @@
+//! The crate's error type, the session-failure [`Reason`], and their mapping to HTTP statuses.
+//!
+//! `laravel::Error` already converts from every `std::error::Error` (as a `500`), so `?` on a
+//! [`Error`] inside a handler compiles. To keep the right status, convert with
+//! [`Error::into_laravel`] (or [`ResultExt::into_laravel`]):
+//!
+//! ```
+//! use laravel_workos::error::{Error, ResultExt};
+//!
+//! fn check(state_ok: bool) -> laravel::Result<()> {
+//!     let result: Result<(), Error> = if state_ok { Ok(()) } else { Err(Error::StateMismatch) };
+//!     result.into_laravel()
+//! }
+//!
+//! assert_eq!(check(false).unwrap_err().status(), 403);
+//! ```
+
+use std::fmt;
+
+use laravel::http::StatusCode;
+use workos::transport::TransportError;
+
+/// A `Result` with this crate's [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Everything that can go wrong in this crate.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A config value is missing or malformed.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+
+    /// A WorkOS call ran outside a Laravel Rust application context (no request, command, job or
+    /// `laravel::task::spawn`), where Laravel's HTTP client can't run.
+    #[error(transparent)]
+    OutsideApplication(#[from] OutsideApplication),
+
+    /// The callback's `state` didn't match the one stored at login (PHP: `abort(403)`).
+    #[error("the login state does not match; start the login again")]
+    StateMismatch,
+
+    /// The callback arrived without a pending login (no stored state or PKCE verifier).
+    #[error("there is no login in progress; start the login again")]
+    NoPendingLogin,
+
+    /// The callback carried an `error` from WorkOS instead of a `code`.
+    #[error("WorkOS returned an error to the callback: {error}{}", description.as_deref().map(|d| format!(" ({d})")).unwrap_or_default())]
+    Callback {
+        /// The OAuth `error` query parameter.
+        error: String,
+        /// The OAuth `error_description` query parameter.
+        description: Option<String>,
+    },
+
+    /// The stored session failed verification or refresh. Under Q15 (PHP behaviour) every reason
+    /// except [`Reason::SessionExpired`] logs the user out.
+    #[error("the WorkOS session is not valid: {0}")]
+    Session(Reason),
+
+    /// WorkOS answered with a non-2xx status.
+    #[error("WorkOS API error {status}{}: {message}", code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default())]
+    Api {
+        /// The HTTP status.
+        status: u16,
+        /// WorkOS's machine-readable code, such as `invalid_grant`.
+        code: Option<String>,
+        /// WorkOS's message.
+        message: String,
+        /// The `x-request-id` header, for WorkOS support.
+        request_id: Option<String>,
+    },
+
+    /// WorkOS could not be reached (connect error, timeout, or another transport failure).
+    #[error("could not reach WorkOS: {0}")]
+    Network(#[source] TransportError),
+
+    /// A WorkOS response didn't decode.
+    #[error("could not decode the WorkOS response: {0}")]
+    Decode(#[source] serde_json::Error),
+
+    /// A webhook failed signature or timestamp checks, or its body didn't parse.
+    #[error("invalid WorkOS webhook: {0}")]
+    Webhook(String),
+
+    /// Sealing or unsealing a cookie failed (wrong password, tampered or truncated value).
+    #[error("could not seal or unseal the WorkOS cookie: {0}")]
+    Seal(String),
+
+    /// Any other SDK error (builder, JWT, crypto).
+    #[error("WorkOS SDK error: {0}")]
+    Sdk(String),
+}
+
+impl Error {
+    /// The HTTP status this error renders as.
+    ///
+    /// - `403` for a state mismatch (PHP's `abort(403)`), and for webhook signature failures `400`.
+    /// - `401` for an invalid session.
+    /// - `502`/`503`/`504` when WorkOS fails or can't be reached; `429` passes through.
+    /// - `500` for config and programming errors.
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::Config(_) | Self::OutsideApplication(_) | Self::Seal(_) | Self::Sdk(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+            Self::StateMismatch => StatusCode::FORBIDDEN,
+            Self::NoPendingLogin | Self::Callback { .. } | Self::Webhook(_) => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::Session(_) => StatusCode::UNAUTHORIZED,
+            Self::Api { status: 429, .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::Api { status, .. } if *status >= 500 => StatusCode::BAD_GATEWAY,
+            // A 4xx from WorkOS is a bad request we made (or a bad code from the browser).
+            Self::Api {
+                status: 400..=499, ..
+            } => StatusCode::BAD_REQUEST,
+            Self::Api { .. } | Self::Decode(_) => StatusCode::BAD_GATEWAY,
+            Self::Network(error) => match error.kind {
+                workos::transport::TransportErrorKind::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            },
+        }
+    }
+
+    /// Converts into a `laravel::Error` that keeps [`status`](Self::status).
+    #[track_caller]
+    pub fn into_laravel(self) -> laravel::Error {
+        laravel::Error::new(self.status(), self)
+    }
+
+    /// The WorkOS API error code, such as `invalid_grant`.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::Api { code, .. } => code.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether WorkOS rejected a refresh token as revoked or already used (`401 invalid_grant`).
+    pub fn is_invalid_grant(&self) -> bool {
+        matches!(self, Self::Api { status: 400 | 401, code: Some(code), .. } if code == "invalid_grant")
+    }
+}
+
+impl From<workos::Error> for Error {
+    fn from(error: workos::Error) -> Self {
+        match error {
+            workos::Error::Api(api) => Self::Api {
+                status: api.status,
+                code: api.code,
+                message: api.message,
+                request_id: api.request_id,
+            },
+            workos::Error::Network(transport) => {
+                if transport
+                    .source
+                    .downcast_ref::<OutsideApplication>()
+                    .is_some()
+                {
+                    Self::OutsideApplication(OutsideApplication)
+                } else {
+                    Self::Network(transport)
+                }
+            }
+            workos::Error::Decode(error) => Self::Decode(error),
+            workos::Error::Webhook(message) => Self::Webhook(message),
+            workos::Error::Session(message)
+            | workos::Error::Crypto(message)
+            | workos::Error::VaultCrypto(message) => Self::Seal(message),
+            workos::Error::Builder(message) | workos::Error::Jwt(message) => Self::Sdk(message),
+        }
+    }
+}
+
+/// `.into_laravel()` on a `Result<T, Error>`.
+pub trait ResultExt<T> {
+    /// Maps the error with [`Error::into_laravel`].
+    fn into_laravel(self) -> laravel::Result<T>;
+}
+
+impl<T, E: Into<Error>> ResultExt<T> for std::result::Result<T, E> {
+    #[track_caller]
+    fn into_laravel(self) -> laravel::Result<T> {
+        self.map_err(|error| error.into().into_laravel())
+    }
+}
+
+/// A config value is missing or malformed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// A required value is unset.
+    #[error("laravel-rust-workos: `{0}` is not set")]
+    Missing(&'static str),
+    /// A value is set but malformed.
+    #[error("laravel-rust-workos: `{key}` {reason}")]
+    Invalid {
+        /// The env var.
+        key: &'static str,
+        /// What is wrong with it.
+        reason: String,
+    },
+}
+
+/// The transport's error when a WorkOS call runs outside an application context.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "laravel-rust-workos: WorkOS was called outside a Laravel Rust application context; \
+     make the call inside a request, command or job, or spawn it with `laravel::task::spawn`"
+)]
+pub struct OutsideApplication;
+
+/// Why a stored WorkOS session isn't (or is no longer) valid.
+///
+/// The first four are the SDK's `SessionState.reason` strings; `NoRefreshToken`,
+/// `RefreshTokenRevoked` and `RefreshFailed` are `SessionRefreshResult.reason` strings.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Reason {
+    /// No tokens (or no cookie) to verify. `no_session_cookie_provided`.
+    NoSession,
+    /// The sealed cookie didn't unseal. `invalid_session_cookie`.
+    InvalidSessionCookie,
+    /// The access token failed signature, `kid`, claim or impersonator checks. `invalid_jwt`.
+    InvalidJwt,
+    /// The access token verified but has expired: refresh it. `session_expired`.
+    SessionExpired,
+    /// There was no refresh token to refresh with. `no_refresh_token`.
+    NoRefreshToken,
+    /// WorkOS rejected the refresh token (`401 invalid_grant`). `refresh_token_revoked`.
+    RefreshTokenRevoked,
+    /// The refresh call failed for another reason (WorkOS or network down). `refresh_failed`.
+    RefreshFailed,
+    /// A reason string this version doesn't know.
+    Other(String),
+}
+
+impl Reason {
+    /// Parses an SDK reason string. An empty string is `None` (no failure).
+    pub fn parse(reason: &str) -> Option<Self> {
+        Some(match reason {
+            "" => return None,
+            "no_session_cookie_provided" => Self::NoSession,
+            "invalid_session_cookie" => Self::InvalidSessionCookie,
+            "invalid_jwt" => Self::InvalidJwt,
+            "session_expired" => Self::SessionExpired,
+            "no_refresh_token" => Self::NoRefreshToken,
+            "refresh_token_revoked" => Self::RefreshTokenRevoked,
+            "refresh_failed" => Self::RefreshFailed,
+            other => Self::Other(other.to_owned()),
+        })
+    }
+
+    /// The SDK's string for this reason.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::NoSession => "no_session_cookie_provided",
+            Self::InvalidSessionCookie => "invalid_session_cookie",
+            Self::InvalidJwt => "invalid_jwt",
+            Self::SessionExpired => "session_expired",
+            Self::NoRefreshToken => "no_refresh_token",
+            Self::RefreshTokenRevoked => "refresh_token_revoked",
+            Self::RefreshFailed => "refresh_failed",
+            Self::Other(other) => other,
+        }
+    }
+
+    /// Whether the session should be refreshed (only an expired, otherwise valid access token).
+    pub fn needs_refresh(&self) -> bool {
+        matches!(self, Self::SessionExpired)
+    }
+
+    /// Whether the user is logged out. Q15 follows the PHP package: every failure except an
+    /// expired token (which is refreshed first) logs the user out, including `refresh_failed`.
+    pub fn logs_out(&self) -> bool {
+        !self.needs_refresh()
+    }
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasons_round_trip() {
+        for s in [
+            "no_session_cookie_provided",
+            "invalid_session_cookie",
+            "invalid_jwt",
+            "session_expired",
+            "no_refresh_token",
+            "refresh_token_revoked",
+            "refresh_failed",
+            "something_new",
+        ] {
+            assert_eq!(Reason::parse(s).unwrap().as_str(), s);
+        }
+        assert_eq!(Reason::parse(""), None);
+        assert_eq!(
+            Reason::parse("something_new"),
+            Some(Reason::Other("something_new".into()))
+        );
+    }
+
+    #[test]
+    fn only_an_expired_token_refreshes_and_everything_else_logs_out() {
+        assert!(Reason::SessionExpired.needs_refresh());
+        assert!(!Reason::SessionExpired.logs_out());
+        for reason in [
+            Reason::NoSession,
+            Reason::InvalidSessionCookie,
+            Reason::InvalidJwt,
+            Reason::NoRefreshToken,
+            Reason::RefreshTokenRevoked,
+            Reason::RefreshFailed,
+            Reason::Other("x".into()),
+        ] {
+            assert!(reason.logs_out(), "{reason} should log out");
+            assert!(!reason.needs_refresh());
+        }
+    }
+
+    fn api(status: u16, code: Option<&str>) -> Error {
+        Error::Api {
+            status,
+            code: code.map(str::to_owned),
+            message: "m".into(),
+            request_id: None,
+        }
+    }
+
+    #[test]
+    fn statuses() {
+        assert_eq!(Error::StateMismatch.status(), 403);
+        assert_eq!(Error::NoPendingLogin.status(), 400);
+        assert_eq!(Error::Session(Reason::InvalidJwt).status(), 401);
+        assert_eq!(
+            Error::Config(ConfigError::Missing("WORKOS_API_KEY")).status(),
+            500
+        );
+        assert_eq!(Error::OutsideApplication(OutsideApplication).status(), 500);
+        assert_eq!(api(429, None).status(), 429);
+        assert_eq!(api(500, None).status(), 502);
+        assert_eq!(api(422, None).status(), 400);
+        assert_eq!(
+            Error::Network(TransportError::timeout(OutsideApplication)).status(),
+            504
+        );
+        assert_eq!(
+            Error::Network(TransportError::connect(OutsideApplication)).status(),
+            503
+        );
+        assert_eq!(Error::Webhook("bad".into()).status(), 400);
+    }
+
+    #[test]
+    fn into_laravel_keeps_the_status_and_the_error() {
+        let error = Error::StateMismatch.into_laravel();
+        assert_eq!(error.status(), 403);
+        assert!(error.is::<Error>());
+        let result: Result<(), Error> = Err(api(503, None));
+        assert_eq!(result.into_laravel().unwrap_err().status(), 502);
+    }
+
+    #[test]
+    fn maps_sdk_errors() {
+        let outside: Error =
+            workos::Error::Network(TransportError::other(OutsideApplication)).into();
+        assert!(matches!(outside, Error::OutsideApplication(_)));
+        let network: Error = workos::Error::Network(TransportError::connect("refused")).into();
+        assert!(matches!(network, Error::Network(_)));
+        let seal: Error = workos::Error::Session("bad".into()).into();
+        assert!(matches!(seal, Error::Seal(_)));
+        let jwt: Error = workos::Error::Jwt("bad".into()).into();
+        assert!(matches!(jwt, Error::Sdk(_)));
+        assert!(api(401, Some("invalid_grant")).is_invalid_grant());
+        assert!(!api(401, Some("other")).is_invalid_grant());
+        assert_eq!(
+            api(400, Some("invalid_grant")).code(),
+            Some("invalid_grant")
+        );
+    }
+}

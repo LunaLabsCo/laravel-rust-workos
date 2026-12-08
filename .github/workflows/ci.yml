@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly: real databases.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Keep in sync with [package.metadata.docs.rs] in Cargo.toml and xtask/src/main.rs.
+  DOCS_FEATURES: session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,testing
+
+# Runners need cmake and a C compiler for aws-lc-rs (a workos dependency); ubuntu-latest has both.
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --features "$DOCS_FEATURES" -- -D warnings
+
+  feature-powerset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-hack
+      # sqlite is held on (store-db/store-model need a driver) and not varied; cargo-hack rejects a
+      # feature in both --features and --exclude-features, so it is only in --features.
+      - run: >-
+          cargo hack check --feature-powerset --depth 2
+          --at-least-one-of session-laravel,session-sealed
+          --at-least-one-of store-memory,store-workos,store-db,store-model
+          --features sqlite
+          --exclude-features postgres,mysql
+      # Valid with no store, so the store filter above skips it.
+      - name: sealed-only
+        run: cargo check --no-default-features --features session-sealed
+
+  guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Each must fail with our own message (not with any other compile error).
+      - name: no session mode
+        run: |
+          if cargo check --no-default-features > out.txt 2>&1; then cat out.txt; echo "expected a failure"; exit 1; fi
+          grep -q 'enable `session-laravel` (default) or `session-sealed`' out.txt || { cat out.txt; exit 1; }
+      - name: session-laravel without a store
+        run: |
+          if cargo check --no-default-features --features session-laravel > out.txt 2>&1; then cat out.txt; echo "expected a failure"; exit 1; fi
+          grep -q '`session-laravel` needs a user store' out.txt || { cat out.txt; exit 1; }
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: (a) default + testing
+            args: --features testing
+          - name: (b) memory
+            args: --no-default-features --features session-laravel,store-memory,testing
+          - name: (c) db
+            args: --no-default-features --features session-laravel,store-db,sqlite,testing,webhooks
+          - name: (d) model
+            args: --no-default-features --features session-laravel,store-model,sqlite,testing,webhooks
+          - name: (e) sealed
+            args: --no-default-features --features session-sealed,testing,webhooks
+          - name: (f) docs.rs list
+            args: --no-default-features --features session-laravel,session-sealed,store-memory,store-workos,store-db,store-model,sqlite,webhooks,testing
+    name: test ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - run: cargo test ${{ matrix.args }}
+
+  real-databases:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[db]')
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: workos_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: mysql
+          MYSQL_DATABASE: workos_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -pmysql" --health-interval 5s --health-timeout 5s --health-retries 20
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [store-db, store-model]
+        driver:
+          - name: postgres
+            url: postgres://postgres:postgres@localhost:5432/workos_test
+          - name: mysql
+            url: mysql://root:mysql@localhost:3306/workos_test
+    name: db ${{ matrix.store }} on ${{ matrix.driver.name }}
+    env:
+      DB_URL: ${{ matrix.driver.url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --no-default-features --features session-laravel,${{ matrix.store }},${{ matrix.driver.name }},testing,webhooks
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --features "$DOCS_FEATURES"
+
+  dependency-shape:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # workos with default-features = false must not bring reqwest 0.12 (one reqwest: laravel's 0.13).
+      - name: no reqwest 0.12
+        run: |
+          if cargo tree --features "$DOCS_FEATURES" -i reqwest@0.12 > out.txt 2>&1; then cat out.txt; echo "reqwest 0.12 is in the tree"; exit 1; fi
+          grep -q 'did not match any packages' out.txt || { cat out.txt; exit 1; }
+      - name: duplicates (review the diff)
+        run: cargo tree --features "$DOCS_FEATURES" -d --edges normal
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --no-deps --features "$DOCS_FEATURES"
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+
+  example-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p demo
