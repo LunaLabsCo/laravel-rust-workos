@@ -32,10 +32,15 @@ mod callback;
 mod complete;
 mod login;
 mod logout;
+#[cfg(feature = "signin")]
+mod signin;
 
 pub use self::callback::callback;
 pub use self::login::login;
 pub use self::logout::logout;
+#[cfg(feature = "signin")]
+#[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
+pub use self::signin::{resend_verification, send_magic_code, verify_email, verify_magic_code};
 
 /// Registers our routes on `routing`, under `config.routes.prefix`, unless `config.routes.enabled`
 /// is false: `GET login`, `GET callback` and `POST logout`.
@@ -48,12 +53,16 @@ pub fn register(routing: &mut Routing, config: &WorkosConfig) {
         return;
     }
     let prefix = config.routes.prefix.clone();
+    #[cfg(feature = "signin")]
+    let config = config.clone();
     let routes = move |router: &mut laravel::routing::Router| {
         router.prefix(&prefix).group(|router| {
             router.get("/login", login);
             router.get("/callback", callback);
             router.post("/logout", logout);
         });
+        #[cfg(feature = "signin")]
+        signin::register(router, &config);
     };
     #[cfg(feature = "session-laravel")]
     routing.web(routes);

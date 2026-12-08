@@ -20,11 +20,13 @@
 pub(crate) mod config;
 mod continuation;
 mod error;
+mod events;
 mod pending;
 mod props;
 
 pub use self::continuation::{Factor, Organization, Step};
 pub use self::error::{AuthMethods, SignInError};
+pub use self::events::MagicCodeCreated;
 pub use self::pending::{PENDING_KEY, PENDING_TTL, PendingSignIn, TotpEnrolment};
 pub use self::props::{AUTH_METHODS_FLASH, Methods, Props, props};
 
