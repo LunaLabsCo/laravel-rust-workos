@@ -41,7 +41,7 @@ fn validate(app: &Container) -> laravel::Result<()> {
 ///
 /// Registers:
 ///
-/// - the [`Workos`](crate::client::Workos), [`Verifier`](crate::verify::Verifier), `S` and
+/// - the [`Workos`], [`Verifier`], `S` and
 ///   [`Users<S>`](crate::store::Users) singletons. Each builds lazily and resolves `Workos` from
 ///   the container when first needed, so a later binding (the app's own, or
 ///   `testing::TestWorkos::install`) is the one they use. `Users<S>` wraps the one `S` singleton.
@@ -111,7 +111,7 @@ impl<S: crate::store::UserStore> ServiceProvider for WorkosServiceProvider<S> {
 /// The provider for session-sealed (v0.3). Added by
 /// [`with_workos_sealed()`](crate::WithWorkos::with_workos_sealed).
 ///
-/// Registers the [`Workos`](crate::client::Workos) and [`Verifier`](crate::verify::Verifier)
+/// Registers the [`Workos`] and [`Verifier`]
 /// singletons, [`WorkosGuard`](crate::sealed::WorkosGuard), our routes outside any group,
 /// [`SealedSession`](crate::sealed::SealedSession) globally, `EncryptCookies` without our cookies,
 /// and `workos:cookie-password`. Boot also requires `WORKOS_COOKIE_PASSWORD`.
