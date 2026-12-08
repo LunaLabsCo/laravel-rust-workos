@@ -17,11 +17,13 @@ pub struct SendMagicCode {
     email: String,
     /// A WorkOS invitation to accept at sign-in (with `WORKOS_SIGNIN_INVITATIONS=true`).
     invitation_token: Option<String>,
+    /// The `signals_id` from Radar's browser package, passed through to WorkOS (C8).
+    signals_id: Option<String>,
 }
 
-/// `POST {prefix}/magic-code` (`email`, `invitation_token?`): asks WorkOS to email a code
-/// ([`signin::send_magic_code`](crate::signin::send_magic_code)) and leaves a `magic-code` pending
-/// sign-in. Then the magic-code page
+/// `POST {prefix}/magic-code` (`email`, `invitation_token?`, `signals_id?`): asks WorkOS to email
+/// a code ([`signin::send_magic_code`](crate::signin::send_magic_code)) and leaves a `magic-code`
+/// pending sign-in. Then the magic-code page
 /// (`WORKOS_SIGNIN_MAGIC_CODE_PAGE`, else the login page), with `status = "We sent a code to
 /// your email."`; JSON `{"next": "magic-code", "status": …, …props}`.
 ///
@@ -55,6 +57,9 @@ pub async fn send_magic_code(input: ValidRequest<SendMagicCode>) -> laravel::Res
         .filter(|token| config.signin.invitations && !token.is_empty())
     {
         send = send.invitation_token(token);
+    }
+    if let Some(signals_id) = input.signals_id {
+        send = send.signals_id(signals_id);
     }
     Ok(send.await?.into_response())
 }

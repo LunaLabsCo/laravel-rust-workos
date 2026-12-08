@@ -32,6 +32,12 @@ pub enum Continue {
     AuthMethods(Vec<(String, bool)>),
     /// `400 invalid_pending_authentication_token`: WorkOS no longer knows the pending sign-in.
     PendingExpired,
+    /// `403 radar_email_challenge` with the `radar_challenge_id` and the `user`: Radar emailed the
+    /// user a code ([`FakeWorkos::last_radar_code`]), which the Radar email-challenge grant takes
+    /// (C8). Modelled on the reference: Radar for the API is a preview.
+    Radar,
+    /// `403 policy_denied` with a `radar_detection_id`: Radar blocked the attempt (C8).
+    PolicyDenied,
 }
 
 /// The fake's organizations and queued continuations.
@@ -271,6 +277,22 @@ impl State {
                 )
             }
             Continue::PendingExpired => pending_expired(),
+            Continue::Radar => {
+                let token = self.pending_token(user);
+                let address = email.as_str().unwrap_or_default().to_owned();
+                let challenge = super::radar::challenge(self, &token, &address);
+                (
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "code": "radar_email_challenge",
+                        "message": "The user must complete a Radar challenge to finish authenticating.",
+                        "pending_authentication_token": token,
+                        "radar_challenge_id": challenge,
+                        "user": user_json,
+                    }),
+                )
+            }
+            Continue::PolicyDenied => super::radar::policy_denied(),
         }
     }
 

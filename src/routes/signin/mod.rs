@@ -15,6 +15,7 @@
 //! | POST | `/workos/reset-password` | [`reset_password`] (`WORKOS_SIGNIN_PASSWORD`, default on; not guest-only) | C5 |
 //! | POST | `/workos/organization` | [`select_organization`] | C7 |
 //! | POST | `/workos/two-factor-challenge` | [`two_factor_challenge`] | C6 |
+//! | POST | `/workos/radar-challenge` | [`radar_challenge`] | C8 |
 //!
 //! Every route sits in the `web` group (session, CSRF) behind `RedirectIfAuthenticated` (except
 //! `/reset-password`, as a reset link may be opened signed in, and `DELETE /pending`, which only
@@ -47,6 +48,7 @@ mod magic;
 mod organization;
 mod password;
 mod pending;
+mod radar;
 mod register;
 mod reset;
 mod two_factor;
@@ -57,6 +59,7 @@ pub use self::magic::{send_magic_code, verify_magic_code};
 pub use self::organization::select_organization;
 pub use self::password::password_login;
 pub use self::pending::forget_pending;
+pub use self::radar::radar_challenge;
 pub use self::register::sign_up;
 pub use self::reset::{reset_password, send_reset_link};
 pub use self::two_factor::two_factor_challenge;
@@ -86,6 +89,7 @@ pub(super) fn register(router: &mut laravel::routing::Router, config: &WorkosCon
             router.post("/email/verification-notification", resend_verification);
             router.post("/organization", select_organization);
             router.post("/two-factor-challenge", two_factor_challenge);
+            router.post("/radar-challenge", radar_challenge);
             if magic_code {
                 router.post("/magic-code", send_magic_code);
                 router.post("/magic-code/verify", verify_magic_code);
@@ -193,7 +197,8 @@ impl Asks {
 }
 
 /// The answer to a library call's [`Outcome`]: signed in or the next step; for an error that
-/// ended the pending sign-in (the 3rd wrong code, a dead token), "start again" on the login page;
+/// ended the pending sign-in (the 3rd wrong code, a dead token, a Radar block), "start again" on
+/// the login page;
 /// `sso_required` and auth methods go [`elsewhere`] (restarting at `restart`); any other error is
 /// its field error.
 async fn answer(

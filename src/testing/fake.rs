@@ -12,6 +12,7 @@ use super::mint::TokenBuilder;
 
 mod mfa;
 mod orgs;
+mod radar;
 mod signin;
 mod users;
 pub use self::orgs::Continue;
@@ -75,7 +76,7 @@ pub struct RecordedRequest {
 /// | `POST /user_management/authenticate`, `organization-selection` | see [`organizations`](Self::organizations) |
 /// | `POST /user_management/sessions/revoke` | `204`, or the next queued [`next_revoke`](Self::next_revoke) failure |
 /// | `POST /user_management/authenticate`, `password` | the user with that email (any case) and the password set with [`user_with_password`](Self::user_with_password); `403 email_verification_required` for an [unverified](crate::store::Profile::unverified) one (its pending token works with the email-verification grant); the user's [`organizations`](Self::organizations) as for a code exchange, or a queued [`next_password_grant`](Self::next_password_grant); `400 invalid_credentials` for an unknown email, a user without a password, or a wrong one, like WorkOS |
-/// | `POST /user_management/magic_auth` | a code ([`next_code`](Self::next_code), else `123456`) for a known email; `404` for an unknown one |
+/// | `POST /user_management/magic_auth` | a code ([`next_code`](Self::next_code), else `123456`) and a `radar_auth_attempt_id` for a known email; `404` for an unknown one |
 /// | `POST /user_management/authenticate`, magic-auth and email-verification grants | the right code signs in; an [`unverified`](crate::store::Profile::unverified) user's magic grant answers `403 email_verification_required` (no `user`, as on WorkOS). 3 wrong codes are allowed, then `one_time_code_too_many_attempts`; a pending token works once |
 /// | `GET /user_management/email_verification/{id}` | the verification, with its `user_id` and code |
 /// | `POST /user_management/users/{id}/email_verification/send` | a new code the same pending token accepts |
@@ -83,6 +84,7 @@ pub struct RecordedRequest {
 /// | `POST /user_management/password_reset/confirm` (`signin`) | the user, its email verified and every session ended (their refresh tokens answer `400 invalid_grant`); a token works once, else `404 password_reset_token_not_found`; the password `"weak"` is `422 password_strength_error` |
 /// | `POST /user_management/users/{id}/auth_factors`, `POST /auth/factors/{id}/challenge` | a TOTP factor (with its QR code and a challenge; see [`totp_factors`](Self::totp_factors)), a challenge |
 /// | `POST /user_management/authenticate`, mfa-totp grant | for a pending token from [`Continue::TwoFactor`] or [`Continue::TwoFactorEnrol`] and one of its user's challenges: `123456` signs in (through the user's [`organizations`](Self::organizations)); 3 wrong codes are allowed, then `one_time_code_too_many_attempts` |
+/// | `POST /user_management/authenticate`, radar-email-challenge grant | for a pending token and challenge from [`Continue::Radar`]: the emailed code ([`last_radar_code`](Self::last_radar_code)) signs in (through the user's [`organizations`](Self::organizations)); 3 wrong codes are allowed, then `one_time_code_too_many_attempts` |
 /// | `POST /user_management/users` | a new user (`email_verified` as sent) with `radar_auth_attempt_id`; `400 user_creation_error` (`email_not_available`) for a taken email, `422 invalid_request_parameters` for one without `@`, `422 password_strength_error` for the password `"weak"` |
 /// | `GET /user_management/users?email=` | the users with that email (any case) |
 /// | `PUT /user_management/users/{id}` | sets the password (`"weak"` is refused as above), names and `email_verified` |
@@ -127,6 +129,8 @@ struct State {
     mfa: mfa::Mfa,
     /// Invitations, and their memberships' roles.
     invites: users::Invites,
+    /// Radar email challenges.
+    radar: radar::Radar,
     /// The query string of the request being routed (`GET /user_management/users?email=`).
     query: String,
 }
@@ -413,6 +417,7 @@ impl State {
             }
             grant => signin::authenticate(self, grant.unwrap_or_default(), body)
                 .or_else(|| mfa::authenticate(self, grant.unwrap_or_default(), body))
+                .or_else(|| radar::authenticate(self, grant.unwrap_or_default(), body))
                 .unwrap_or_else(|| (
                 StatusCode::BAD_REQUEST,
                 json!({ "error": "unsupported_grant_type", "error_description": "FakeWorkos doesn't serve this grant" }),

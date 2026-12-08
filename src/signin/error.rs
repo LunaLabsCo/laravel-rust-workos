@@ -79,7 +79,9 @@ pub enum SignInError {
         /// WorkOS's `Retry-After`, if it sent one.
         retry_after: Option<Duration>,
     },
-    /// Radar (or another policy) refused the sign-in (`policy_denied`). Field `email`.
+    /// Radar (or another policy) refused the sign-in (`policy_denied`), logged with Radar's
+    /// `radar_detection_id`. Field `email`, a generic "contact support"; it
+    /// [ends](Self::ends_pending) a pending sign-in.
     PolicyDenied,
     /// The email's domain signs in through SSO (`sso_required`). The route redirects through the
     /// first connection; as an error it's a field error on `email`.
@@ -317,9 +319,14 @@ impl SignInError {
         Some(InvalidInput::new().with(field, message))
     }
 
-    /// Whether the pending sign-in is over and must be forgotten.
+    /// Whether the pending sign-in is over and must be forgotten: too many wrong codes, an expired
+    /// sign-in, or Radar blocking it at a step ([`PolicyDenied`](Self::PolicyDenied)). The routes
+    /// answer these on the login page.
     pub fn ends_pending(&self) -> bool {
-        matches!(self, Self::TooManyAttempts | Self::PendingExpired)
+        matches!(
+            self,
+            Self::TooManyAttempts | Self::PendingExpired | Self::PolicyDenied
+        )
     }
 
     /// Converts into a `laravel::Error` with `messages`: a field error, or the server status.
@@ -591,8 +598,8 @@ mod tests {
             (
                 json!({ "code": "policy_denied", "radar_detection_id": "rd_1" }),
                 403,
-                Action::SignIn,
-                |e| matches!(e, E::PolicyDenied),
+                Action::Code,
+                |e| matches!(e, E::PolicyDenied) && e.ends_pending(),
                 json!({ "email": ["We couldn't sign you in. Please contact support."] }),
             ),
             (
