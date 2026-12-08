@@ -115,7 +115,7 @@ async fn the_props_contract(app: Application) {
     let response = app.get("/login").with_session(pending.session()).await;
     response.assert_ok();
     let mut props = response.json();
-    // Ten minutes after it was created; the rest is fixed.
+    // Fifteen minutes after it was created; the rest is fixed.
     assert_eq!(props["expires_at"].take(), json!(created_at + 900));
     assert_eq!(
         props,

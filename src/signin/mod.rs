@@ -4,35 +4,37 @@
 //! multi-step state, and signs the user in through the same path as the AuthKit callback. The
 //! design is `docs/design/custom-signin.md`.
 //!
-//! **0.2 work in progress (unit C1, the core).** This module has the pieces the routes build on:
+//! The README's "Your own sign-in screens" walks through it: the routes, each step's page, the
+//! settings, the WorkOS dashboard, and testing against `FakeWorkos`. This module has:
 //!
 //! - [`PendingSignIn`]: the pending step (verify email, TOTP, organization, …), as an extractor;
 //! - [`props`]: the sign-in page's props, a stable contract;
 //! - [`SignInError`]: WorkOS's sign-in errors mapped to field errors;
 //! - [`SigninConfig`](crate::config::SigninConfig): the `WORKOS_SIGNIN_*` settings, checked at boot;
-//! - [`send_reset_link`] and [`reset_password`]: password reset (C5).
+//! - [`send_reset_link`] and [`reset_password`]: password reset.
 //!
 //! **The library calls** sign in from the app's own handlers, and the routes are built on them.
 //! Each returns an [`Outcome`] (signed in, or the next step) or a [`SignInError`]:
 //!
 //! | Call | Route |
 //! | --- | --- |
-//! | [`password`] (C2) | `POST {prefix}/login` |
-//! | [`register`] (C4) | `POST {prefix}/register` |
-//! | [`verify_email`] (C3) | `POST {prefix}/email/verify` |
-//! | [`send_magic_code`], [`magic_code`] (C3) | `POST {prefix}/magic-code`, `/magic-code/verify` |
-//! | [`select_organization`] (C7) | `POST {prefix}/organization` |
-//! | [`two_factor`] (C6) | `POST {prefix}/two-factor-challenge` |
-//! | [`radar_challenge`] (C8) | `POST {prefix}/radar-challenge` |
+//! | [`password`] | `POST {prefix}/login` |
+//! | [`register`] | `POST {prefix}/register` |
+//! | [`verify_email`] | `POST {prefix}/email/verify` |
+//! | [`send_magic_code`], [`magic_code`] | `POST {prefix}/magic-code`, `/magic-code/verify` |
+//! | [`select_organization`] | `POST {prefix}/organization` |
+//! | [`two_factor`] | `POST {prefix}/two-factor-challenge` |
+//! | [`radar_challenge`] | `POST {prefix}/radar-challenge` |
 //!
 //! `sso_required` and `organization_authentication_methods_required` come back as
 //! [`SignInError::SsoRequired`] and [`SignInError::AuthMethodsRequired`]; the routes follow them
 //! (an SSO login, or the login page with the allowed methods).
 //!
 //! [`invitation`] looks up a WorkOS invitation for the app's invite page; `register`, `password`
-//! and `send_magic_code` accept its token (C4).
+//! and `send_magic_code` accept its token, and so does `GET {prefix}/login` (AuthKit or a
+//! provider accepts it there). [`InvitationAccepted`] follows the sign-in on every path.
 //!
-//! **Radar** (C8): [`password`], [`register`] and [`send_magic_code`] take the `signals_id` of
+//! **Radar**: [`password`], [`register`] and [`send_magic_code`] take the `signals_id` of
 //! Radar's browser package, every call sends the visitor's IP and user agent, and
 //! `radar_auth_attempt_id` goes from `create_user` and `create_magic_auth` to the grant that
 //! follows. A blocked attempt (`policy_denied`) is [`SignInError::PolicyDenied`], a generic
@@ -88,7 +90,7 @@ pub(crate) use self::error::{Action, classify};
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"
 )]
-pub(crate) use self::outcome::{finish, finish_with, next, pend};
+pub(crate) use self::outcome::{finish, finish_with, invitation_accepted, next, pend};
 #[allow(
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"

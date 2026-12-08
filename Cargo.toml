@@ -45,8 +45,8 @@ mysql = ["laravel-rust/database-mysql"]
 # Not implemented in 0.1 (v0.2): compiles, but its functions panic.
 webhooks = []
 
-# Your own sign-in screens over WorkOS User Management (docs/design/custom-signin.md).
-# 0.2 work in progress: the core (pending state, props, error mapping, config) without routes.
+# Your own sign-in screens over WorkOS User Management (docs/design/custom-signin.md): the
+# sign-in routes, the library calls (`signin::*`), the pending step and its props contract.
 signin = ["session-laravel"]
 
 # The test kit: token minting, an in-process fake WorkOS, acting helpers.
