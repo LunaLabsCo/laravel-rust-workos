@@ -593,6 +593,7 @@ The tokens from every grant are the same WorkOS session tokens (same `sid`, rota
   - `fake.last_magic_code(email)`, `fake.last_password_reset(email) -> {token, url}` and `fake.last_verification_code(email)` read what the "email" held.
   - The fake accepts `null` for unset optional fields (§1.2).
 - **One-shot overrides:** `fake.next_authenticate(Reply::InvalidCredentials | RateLimited(secs) | PolicyDenied | RadarChallenge | PendingExpired | EmailCompletionRequired | ServerError)`, like today's `next_refresh(Outcome::…)`.
+  - **(C3)** Built instead, and enough for the code steps: `fake.reply_once(method, path, status, json)`, which answers the next request to any path once (a `429`, an outage, `one_time_code_too_many_attempts`), and `fake.pending_verification(email) -> (pending_token, email_verification_id)`, which leaves the state `email_verification_required` leaves, for seeding with `PendingBuilder::email_verification`. A typed `next_authenticate(Reply::…)` can wrap `reply_once` if a later unit wants it.
 - **Helpers:**
   - `sign_in_with_password(&app, email, password)` posts to the real route with the CSRF cookie and returns the response, like `sign_in`;
   - `pending(&app, Step::TwoFactor, &fake)` seeds a pending session for page tests;
