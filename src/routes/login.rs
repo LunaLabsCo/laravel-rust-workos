@@ -133,7 +133,9 @@ const NOT_A_PAGE: &[&str] = &[
 /// The session records any `GET` to a matched route as the previous URL, the app's fallback route
 /// included, so it is often a request the user never saw. We skip:
 /// - Another origin (open redirect), and the app root (PHP sends that to the default too).
-/// - Our own routes: a reload of the login page records the login page itself, which would loop.
+/// - Our own routes (`{prefix}/login`, `{prefix}/callback`, `{prefix}/logout`): a reload of the
+///   login page records the login page itself, which would loop. Only those paths: the app's own
+///   pages may sit under our prefix too (such as `/workos/admin`), and they are where it lands.
 /// - `/login`, the conventional path of an app's own login page (the framework doesn't expose the
 ///   marked page; UPSTREAM FW-16).
 /// - Anything under `/.well-known/`, such as Chrome DevTools'
@@ -143,9 +145,11 @@ const NOT_A_PAGE: &[&str] = &[
 fn landing_page(url: &str, origin: &str, config: &WorkosConfig) -> Option<String> {
     let url = super::same_origin(url, origin)?;
     let path = super::path_of(&url);
-    let prefix = config.routes.prefix.trim_end_matches('/');
-    let ours = path == prefix || path.starts_with(&format!("{prefix}/"));
-    let login = path.trim_end_matches('/') == "/login";
+    let trimmed = path.trim_end_matches('/');
+    let ours = ["/login", "/callback", "/logout"]
+        .iter()
+        .any(|route| trimmed == config.path(route));
+    let login = trimmed == "/login";
     let well_known = path.starts_with("/.well-known/");
     let asset = path
         .rsplit('/')
@@ -176,13 +180,23 @@ mod tests {
         assert_eq!(previous("https://app.test/"), None);
         assert_eq!(previous("https://app.test"), None);
         assert_eq!(previous("https://app.test/workos/login"), None);
+        assert_eq!(previous("https://app.test/workos/login/"), None);
         assert_eq!(previous("https://app.test/workos/callback?code=x"), None);
+        assert_eq!(previous("/workos/logout"), None);
         assert_eq!(previous("https://evil.test/projects"), None);
-        // Only the exact prefix segment counts as ours.
+        // Only our routes count as ours, not the app's pages under the same prefix.
         assert_eq!(
             previous("https://app.test/workosx").as_deref(),
             Some("https://app.test/workosx")
         );
+        for app_page in [
+            "/workos/admin",
+            "/workos/me?tab=a",
+            "/workos",
+            "/workos/login/help",
+        ] {
+            assert_eq!(previous(app_page).as_deref(), Some(app_page), "{app_page}");
+        }
     }
 
     #[test]

@@ -154,7 +154,9 @@ pub async fn current_member<U: Authenticatable>(
 /// Requires a member.
 ///
 /// - A guest gets the framework's `unauthenticated()` error: a redirect to the login page for
-///   browsers, `401` for JSON (or without a login page).
+///   browsers, `401` for JSON (or without a login page). Like `Authenticate`, the redirect of a
+///   `GET` remembers the page as `url.intended`, so the callback returns there: a route needs no
+///   `Authenticate` in front of the extractor for that.
 /// - A user who is logged in but has no WorkOS session (a password user, or a test's
 ///   `acting_as(&user)`) gets `403` "This action is unauthorized.", JSON or not: they are
 ///   authenticated, so sending them to the login page would be wrong.
