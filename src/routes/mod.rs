@@ -8,6 +8,7 @@
 //! | POST | `/workos/logout` | [`logout`] |
 //! | POST | `/workos/forgot-password` | [`send_reset_link`] (`signin`) |
 //! | POST | `/workos/reset-password` | [`reset_password`] (`signin`) |
+//! | POST | `/workos/organization` | [`select_organization`] (`signin` feature) |
 //!
 //! In session-laravel they sit in the `web` group; in session-sealed they have no group.
 //! `WORKOS_ROUTES=false` registers none of them. There is no organization-switch route in v0.1 (Q5).
@@ -31,8 +32,8 @@ use crate::config::WorkosConfig;
 mod account;
 mod callback;
 #[cfg(feature = "session-laravel")]
-mod complete;
-mod login;
+pub(crate) mod complete;
+pub(crate) mod login;
 mod logout;
 #[cfg(feature = "signin")]
 mod signin;
@@ -43,8 +44,8 @@ pub use self::logout::logout;
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
 pub use self::signin::{
-    resend_verification, reset_password, send_magic_code, send_reset_link, verify_email,
-    verify_magic_code,
+    resend_verification, reset_password, select_organization, send_magic_code, send_reset_link,
+    verify_email, verify_magic_code,
 };
 
 /// Registers our routes on `routing`, under `config.routes.prefix`, unless `config.routes.enabled`
@@ -85,7 +86,7 @@ pub(crate) fn config() -> WorkosConfig {
 
 /// A redirect that also works for Inertia: `409` + `X-Inertia-Location` for an Inertia request
 /// (like PHP's `Inertia::location`), a `302` otherwise. For URLs outside the app, such as AuthKit.
-fn redirect(request_is_inertia: bool, to: &str) -> laravel::Result<Response> {
+pub(crate) fn redirect(request_is_inertia: bool, to: &str) -> laravel::Result<Response> {
     if request_is_inertia {
         let mut response = Response::new("").with_status(StatusCode::CONFLICT);
         let value = laravel::http::HeaderValue::from_str(to)
@@ -97,7 +98,7 @@ fn redirect(request_is_inertia: bool, to: &str) -> laravel::Result<Response> {
 }
 
 /// Whether the request came from Inertia's client.
-fn is_inertia(request: &Request) -> bool {
+pub(crate) fn is_inertia(request: &Request) -> bool {
     request.header("x-inertia").is_some()
 }
 
@@ -111,7 +112,7 @@ fn query(request: &Request, key: &str) -> Option<String> {
 
 /// `url` if it is a path on this app or an absolute URL with the request's origin (scheme, host
 /// and port), else `None`. Protocol-relative (`//host`) and backslash tricks are refused.
-fn same_origin(url: &str, origin: &str) -> Option<String> {
+pub(crate) fn same_origin(url: &str, origin: &str) -> Option<String> {
     if url.contains('\\') || url.chars().any(char::is_control) {
         return None;
     }

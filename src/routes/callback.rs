@@ -9,6 +9,13 @@ use crate::session::LoginState;
 /// [`SignedIn`](crate::events::SignedIn) (and [`UserRegistered`](crate::events::UserRegistered)
 /// for a new user), then redirects to the intended URL, the previous URL, or `WORKOS_HOME` (see the login route).
 ///
+/// With the `signin` feature, a code WorkOS won't exchange until another step is done (verify the
+/// email, pick an organization, TOTP) starts that step: the pending sign-in is stored and the
+/// callback redirects to the step's page, and the step lands where this login would have.
+/// `sso_required` restarts the login through the connection WorkOS names, and
+/// `organization_authentication_methods_required` goes back to the login page with the allowed
+/// methods ([`signin::props`](crate::signin::props)).
+///
 /// Errors: a missing, stale or wrong `state` is a `403` (PHP's `abort(403)`); a callback `error`
 /// (the user cancelled) or a code WorkOS rejects is a `400`; a WorkOS failure on our side (bad API
 /// key, outage) is a `5xx`.
@@ -57,14 +64,35 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
     params.ip_address = Some(request.ip().to_string());
     params.user_agent = request.header("user-agent").map(str::to_owned);
     let workos = laravel::resolve::<Workos>().await?;
-    let response = workos
+    let response = match workos
         .client()
         .user_management()
         .authenticate_with_code(params)
         .await
-        .map_err(|error| Error::from_code_exchange(error).into_laravel())?;
+    {
+        Ok(response) => response,
+        Err(error) => {
+            // A direct provider or connection may need another step first (`signin` feature).
+            #[cfg(feature = "signin")]
+            let error = match super::signin::callback_answer(
+                &request,
+                &session,
+                error,
+                pending.previous_url.clone(),
+            )
+            .await
+            {
+                Ok(answer) => return answer,
+                Err(error) => error,
+            };
+            return Err(Error::from_code_exchange(error).into_laravel());
+        }
+    };
 
     let inertia = super::is_inertia(&request);
+    // A sign-in that finished here replaces any custom sign-in left half done (§4.2).
+    #[cfg(feature = "signin")]
+    crate::signin::forget(&session);
     super::complete::complete_sign_in(request, &session, response).await?;
     // The login used the intended URL (if any); forget it, like `Redirect::intended`.
     session.forget(super::login::INTENDED_KEY);

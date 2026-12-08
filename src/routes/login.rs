@@ -10,6 +10,16 @@ use crate::error::{Error, ResultExt};
 /// page the user meant) and redirects to AuthKit (`provider=authkit`), or returns
 /// an Inertia location. Query parameters such as `screen_hint`, `organization_id` and
 /// `login_hint` pass through.
+///
+/// With the `signin` feature it also takes the app's own sign-in buttons, as an allow-list
+/// ([`SigninConfig`](crate::config::SigninConfig)); anything not allowed is a `404`:
+/// - `?provider=GoogleOAuth`: a provider from `WORKOS_SIGNIN_PROVIDERS` (default `authkit` only).
+///   No `provider` means `authkit`.
+/// - `?connection_id=conn_…`: a direct SSO connection, only with `WORKOS_SIGNIN_SSO=true`.
+/// - `?organization_id=org_…`: through AuthKit when `authkit` is allowed (as without the
+///   feature), else the organization's SSO directly, only with `WORKOS_SIGNIN_SSO=true`.
+///
+/// WorkOS gets exactly one of them: `provider`, else `connection_id`, else `organization_id`.
 pub async fn login(request: Request) -> laravel::Result<Response> {
     #[cfg(feature = "session-laravel")]
     {
@@ -25,16 +35,14 @@ pub async fn login(request: Request) -> laravel::Result<Response> {
 async fn laravel_session(request: Request) -> laravel::Result<Response> {
     use laravel::session::Session;
 
-    use crate::session::{LOGIN_STATE_KEY, LoginState};
-
     let session = request.extension::<Session>().cloned().ok_or_else(|| {
         laravel::Error::msg(
             "the WorkOS login route needs a session: register it in the `web` group",
         )
     })?;
     let config = super::config();
-    let workos = laravel::resolve::<Workos>().await?;
-    let pkce = authorization_url(&request, &config, &workos)?;
+    let hint = |key: &str| super::query(&request, key).filter(|value| !value.is_empty());
+    let authorize = Authorize::from_query(&hint, &config)?;
     let origin = request.origin();
     let previous_url = return_url(
         session.get::<String>(INTENDED_KEY).as_deref(),
@@ -42,6 +50,133 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
         &origin,
         &config,
     );
+    let url = start(&session, &config, authorize, previous_url).await?;
+    super::redirect(super::is_inertia(&request), &url)
+}
+
+/// What to send WorkOS's authorization endpoint: one connection selector (`provider`, else
+/// `connection_id`, else `organization_id`) and the hints.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Authorize {
+    pub(crate) provider: Option<String>,
+    pub(crate) connection_id: Option<String>,
+    pub(crate) organization_id: Option<String>,
+    pub(crate) screen_hint: Option<String>,
+    pub(crate) domain_hint: Option<String>,
+    pub(crate) login_hint: Option<String>,
+}
+
+impl Authorize {
+    /// From `GET {prefix}/login`'s query (`hint` returns a non-empty parameter).
+    ///
+    /// Like PHP: `provider=authkit`, the hints (`screen_hint`, `domain_hint`, `login_hint`) and
+    /// `organization_id`. Nothing else from the query reaches WorkOS.
+    #[cfg(not(feature = "signin"))]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the `signin` build's, which can refuse"
+    )]
+    fn from_query(
+        hint: &dyn Fn(&str) -> Option<String>,
+        _config: &WorkosConfig,
+    ) -> laravel::Result<Self> {
+        Ok(Self {
+            provider: Some(AUTHKIT.to_owned()),
+            organization_id: hint("organization_id"),
+            ..Self::hints(hint)
+        })
+    }
+
+    /// From `GET {prefix}/login`'s query, through the `signin` allow-list: a `404` for a
+    /// `provider` not in `WORKOS_SIGNIN_PROVIDERS`, or direct SSO without `WORKOS_SIGNIN_SSO`.
+    #[cfg(feature = "signin")]
+    fn from_query(
+        hint: &dyn Fn(&str) -> Option<String>,
+        config: &WorkosConfig,
+    ) -> laravel::Result<Self> {
+        Self::allowed(hint, &config.signin).ok_or_else(|| laravel::abort(404))
+    }
+
+    #[cfg(feature = "signin")]
+    fn allowed(
+        hint: &dyn Fn(&str) -> Option<String>,
+        signin: &crate::config::SigninConfig,
+    ) -> Option<Self> {
+        let allows = |provider: &str| signin.providers.iter().any(|p| p == provider);
+        let hints = Self::hints(hint);
+        if let Some(provider) = hint("provider") {
+            if !allows(&provider) {
+                return None;
+            }
+            // AuthKit can be scoped to an organization; a direct provider can't.
+            let organization_id = (provider == AUTHKIT)
+                .then(|| hint("organization_id"))
+                .flatten();
+            return Some(Self {
+                provider: Some(provider),
+                organization_id,
+                ..hints
+            });
+        }
+        if let Some(connection_id) = hint("connection_id") {
+            return signin.sso.then_some(Self {
+                connection_id: Some(connection_id),
+                ..hints
+            });
+        }
+        if allows(AUTHKIT) {
+            return Some(Self {
+                provider: Some(AUTHKIT.to_owned()),
+                organization_id: hint("organization_id"),
+                ..hints
+            });
+        }
+        // Without AuthKit, an organization signs in through its own SSO.
+        let organization_id = hint("organization_id")?;
+        signin.sso.then_some(Self {
+            organization_id: Some(organization_id),
+            ..hints
+        })
+    }
+
+    fn hints(hint: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self {
+            screen_hint: hint("screen_hint"),
+            domain_hint: hint("domain_hint"),
+            login_hint: hint("login_hint"),
+            ..Self::default()
+        }
+    }
+
+    /// A direct SSO sign-in through `connection_id`, such as the one WorkOS names in
+    /// `sso_required`. Not subject to the allow-list: the ID comes from WorkOS, not the visitor.
+    #[cfg(feature = "signin")]
+    pub(crate) fn connection(connection_id: String, login_hint: Option<String>) -> Self {
+        Self {
+            connection_id: Some(connection_id),
+            login_hint,
+            ..Self::default()
+        }
+    }
+}
+
+/// `provider=authkit`: WorkOS's hosted sign-in.
+const AUTHKIT: &str = "authkit";
+
+/// Starts a sign-in through WorkOS's authorization endpoint: builds the URL with PKCE for
+/// `WORKOS_REDIRECT_URL`, stores the [`LoginState`](crate::session::LoginState) (state, verifier,
+/// and `previous_url`, where the callback lands), and returns the URL to redirect to.
+#[cfg(feature = "session-laravel")]
+pub(crate) async fn start(
+    session: &laravel::session::Session,
+    config: &WorkosConfig,
+    authorize: Authorize,
+    previous_url: Option<String>,
+) -> laravel::Result<String> {
+    use crate::session::{LOGIN_STATE_KEY, LoginState};
+
+    let workos = laravel::resolve::<Workos>().await?;
+    let pkce = authorization_url(config, &workos, authorize)?;
     session.put(
         LOGIN_STATE_KEY,
         LoginState {
@@ -50,27 +185,23 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
             previous_url,
         },
     );
-    super::redirect(super::is_inertia(&request), &pkce.url)
+    Ok(pkce.url)
 }
 
-/// The AuthKit authorization URL with PKCE, and its verifier and state.
-///
-/// Like PHP, it sends `provider=authkit`, `WORKOS_REDIRECT_URL`, and the hints from the query
-/// (`screen_hint`, `domain_hint`, `login_hint`), plus `organization_id`. Nothing else from the
-/// query reaches WorkOS.
+/// The authorization URL with PKCE, and its verifier and state.
 fn authorization_url(
-    request: &Request,
     config: &WorkosConfig,
     workos: &Workos,
+    authorize: Authorize,
 ) -> laravel::Result<AuthKitPkceAuthorizationUrl> {
-    let hint = |key: &str| super::query(request, key).filter(|value| !value.is_empty());
     let params = AuthKitAuthorizationUrlParams {
         redirect_uri: config.credentials().into_laravel()?.redirect_url.to_owned(),
-        provider: Some("authkit".to_owned()),
-        screen_hint: hint("screen_hint"),
-        domain_hint: hint("domain_hint"),
-        login_hint: hint("login_hint"),
-        organization_id: hint("organization_id"),
+        provider: authorize.provider,
+        connection_id: authorize.connection_id,
+        organization_id: authorize.organization_id,
+        screen_hint: authorize.screen_hint,
+        domain_hint: authorize.domain_hint,
+        login_hint: authorize.login_hint,
         ..AuthKitAuthorizationUrlParams::default()
     };
     workos

@@ -332,7 +332,10 @@ fn magic_grant(state: &mut State, email: &str, code: &str) -> (StatusCode, Value
 }
 
 /// `403 email_verification_required`, as the C0 spike saw it: no `user`.
-fn verification_required(state: &mut State, user: &crate::store::Profile) -> (StatusCode, Value) {
+pub(super) fn verification_required(
+    state: &mut State,
+    user: &crate::store::Profile,
+) -> (StatusCode, Value) {
     let code = state.codes.code();
     let verification_id = state.codes.id("email_verification");
     let token = state.codes.id("pending");

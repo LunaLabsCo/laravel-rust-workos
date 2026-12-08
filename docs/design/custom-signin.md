@@ -1,6 +1,6 @@
 # Design: your own sign-in screens, with WorkOS behind them
 
-Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C3 (the verify-email step and magic codes: `src/routes/signin/`) and C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)**, **(C1)** or **(C3)**.
+Status: **accepted; being built.** Date: 2026-12-08. Built so far: C0 (the spike, `docs/research/spike-signin.md`), C1 (the core: `src/signin/`, the outage option), C3 (the verify-email step and magic codes: `src/routes/signin/`), C5 (password reset: `src/signin/reset.rs`, `src/routes/signin/reset.rs`) and C7 (organizations, SSO, OAuth buttons, `WORKOS_LOGOUT=revoke`). Where C0's measurements or a unit's build changed the design, the text says so with **(C0)**, **(C1)**, **(C3)**, **(C5)** or **(C7)**.
 
 Today the crate does only hosted AuthKit: `GET /workos/login` redirects to WorkOS, and `GET /workos/callback` comes back with a code. This design adds a second way in. The app renders its own sign-in, sign-up, reset and code screens. The crate turns what those screens post into WorkOS User Management API calls, keeps the multi-step state, and signs the user in through the same `SessionLogin` path the callback uses.
 
@@ -242,8 +242,9 @@ Notes on the table:
   - `201` for `/register` when it signs the user in (Fortify).
   - **(C5)** `200 {"message": <status>}` for `/forgot-password` and `/reset-password`, which sign no one in (Fortify's `SuccessfulPasswordResetLinkRequestResponse` and `PasswordResetResponse`).
 - **SSO and auth-method errors carry no pending token.**
-  - On `sso_required`, POST `/login` redirects to `GET {prefix}/login?connection_id=<first id>&login_hint=<email>`, i.e. through WorkOS's SSO.
-  - On `organization_authentication_methods_required`, it answers `invalid!(email => "Your organization requires a different sign-in method.")` and flashes `auth_methods`, which `PendingSignIn::allowed_methods` exposes so the page shows only the allowed buttons. JSON gets `next: "methods"`.
+  - On `sso_required`, POST `/login` redirects to WorkOS's SSO through the first connection, with `login_hint=<email>`. **(C7)** Straight to WorkOS's authorization URL (a new `LoginState`, the same `return_to`), not through `GET {prefix}/login?connection_id=`: that link is a `404` unless `WORKOS_SIGNIN_SSO=true` (§3.3), which is off by default. The connection ID comes from WorkOS, not the visitor, so the allow-list doesn't apply. Inertia gets the `409` location; JSON gets `200 {"next": "sso", "redirect": url}`.
+  - On `organization_authentication_methods_required`, it answers `invalid!(email => "Your organization requires a different sign-in method.")` and flashes `auth_methods`, which `props` exposes as `auth_methods` so the page shows only the allowed buttons. JSON gets `next: "methods"`. **(C7)** The pending sign-in is forgotten and the redirect goes to the login page, not `back()`; JSON is `422 {message, errors, "next": "methods", auth_methods}`. The page has no connection IDs for SSO buttons here (the body's `sso_connection_ids` aren't exposed): an organization-SSO button is `GET {prefix}/login?organization_id=…` and needs `WORKOS_SIGNIN_SSO` or AuthKit.
+  - **(C7)** The same answers apply on every route that calls WorkOS and on the callback: `elsewhere` in `src/routes/signin/mod.rs`, which C3's `code_failed` calls, so the code steps, `POST /organization` and the callback all get them. C2's `POST /login` should send its errors through it too.
 - **`remember`.** The `remember` checkbox is **not supported**. The framework's remember cookie would bring a user back without WorkOS tokens, and so without a `Member`. The session's life is the Laravel session plus WorkOS's refresh-token lifetime (dashboard setting). **(Deviation from Breeze)**, recorded in §11.
 - **Success redirect.** Success uses `Redirect::intended(WORKOS_HOME)`, Breeze's `redirect()->intended(...)`, not the callback's "previous URL". For a POST from the login page, the previous URL *is* the login page, while `Authenticate` already stored the intended URL. The `GET /login` path keeps PHP's previous-URL rule.
 
@@ -269,12 +270,24 @@ The buttons are links to the existing `GET {prefix}/login`:
 - `?provider=GoogleOAuth` for social login;
 - `?connection_id=conn_…` or `?organization_id=org_…` for SSO.
 
-The route changes in three ways, all only with the `signin` feature (a hosted-only build keeps today's route exactly, including its `organization_id` passthrough):
+The route changes in three ways, all only with the `signin` feature (a hosted-only build keeps today's route exactly, including its `organization_id` passthrough). **(C7)** As built:
+- No `provider` (or an empty one) means `authkit`, as today.
+- `?provider=` not in `WORKOS_SIGNIN_PROVIDERS` is a `404`. `provider=authkit` keeps `organization_id`; a direct provider drops it and any `connection_id`.
+- `?connection_id=` without a `provider` needs `WORKOS_SIGNIN_SSO`, and goes alone.
+- `?organization_id=` without a `provider` goes through AuthKit when `authkit` is allowed (as today), else straight to the organization's SSO when `WORKOS_SIGNIN_SSO` is on, else `404`. So direct organization SSO is for apps that turned hosted AuthKit off.
+- `invitation_token` isn't passed: the SDK's PKCE URL helper has no such field. C4 appends it if it's needed.
+
+The design's three changes:
 - It accepts `provider` only from `WORKOS_SIGNIN_PROVIDERS` (default: `authkit` only), and `connection_id` only when `WORKOS_SIGNIN_SSO=true`. Otherwise a crafted link could pick any connection the environment has. Unknown values are a `404`. `organization_id` with `provider=authkit` stays allowed as today.
 - It sends exactly one connection selector, as WorkOS requires: `provider`, else `connection_id`, else `organization_id` with `provider=authkit`, as today.
 - It keeps PKCE, `state` and the previous URL unchanged. The callback is the same route.
 
 The callback's one change: when `authenticate_with_code` fails with a continuation body, the callback stores a `PendingSignIn` and redirects to the step page, instead of `Error::Callback` (400). This can only happen for a direct provider or connection. Hosted AuthKit (`provider=authkit`) handles verification and MFA in its own UI before it returns a code. So the change compiles only with `signin`, and a hosted-only app is unaffected.
+
+**(C7)** As built:
+- The pending state's `return_to` is the login's previous URL, so a Google user who verifies their email lands where the login started, as PHP's callback would.
+- `sso_required` and `organization_authentication_methods_required` from the code exchange get §3.1's answers (a login through the named connection; the login page with the allowed methods). A Google sign-in for an email on an SSO domain is the realistic case.
+- Every other error keeps today's answer.
 
 ---
 
@@ -428,6 +441,12 @@ Organization *switching* is out of scope (Q5). Selection at sign-in is not, beca
 
 `Member::organization()` then holds the chosen one, as today.
 
+**(C7)** As built (`routes::select_organization`):
+- An ID the pending state didn't list is `validation.in` on `organization_id`, without asking WorkOS; a missing one is the framework's `required`. The pending state stays for another try.
+- The organization's policies can answer the selection with a continuation (MFA: C3's `next_step` keeps `return_to` and the invitation), with `sso_required` or with `organization_authentication_methods_required` (§3.1).
+- A step mismatch redirects to the pending step's page (JSON: `409 {"next": step}`); nothing pending redirects to the login page with "Your sign-in expired" (§4.2). This is C3's `pending_on` guard, shared by every step route.
+- The library function `signin::select_organization` waits for the `Outcome` type (§2), which no unit has built yet.
+
 ### 5.6 TOTP
 
 - **`mfa_challenge`:**
@@ -572,7 +591,7 @@ Runtime switches (`WorkosConfig.signin`):
 
 The tokens from every grant are the same WorkOS session tokens (same `sid`, rotating refresh token, and the same claims: `org_id`, `role`, `permissions`). The middleware, the single-flight refresh, Q15's logout-on-failure and `POST /logout` are unchanged.
 
-- **Optional `WORKOS_LOGOUT=redirect|revoke`** (default `redirect`, PHP). With `revoke`, logout calls `revoke_session(sid)` and redirects locally, so a custom-UI app never shows WorkOS's domain, not even as a bounce. The fake already serves `sessions/revoke`.
+- **Optional `WORKOS_LOGOUT=redirect|revoke`** (default `redirect`, PHP). With `revoke`, logout calls `revoke_session(sid)` and redirects locally, so a custom-UI app never shows WorkOS's domain, not even as a bounce. The fake already serves `sessions/revoke`. **(C7)** Built without the `signin` feature (a hosted-only app can use it too). It redirects to `WORKOS_LOGOUT_REDIRECT` or `/`, and still dispatches `SignedOut`. If the revoke fails (WorkOS down), the local logout stands and the failure is logged at `warn`: the browser has lost its tokens either way, and failing the logout would only strand the user.
 
 ---
 
@@ -596,6 +615,7 @@ The tokens from every grant are the same WorkOS session tokens (same `sid`, rota
   - The fake accepts `null` for unset optional fields (§1.2).
 - **One-shot overrides:** `fake.next_authenticate(Reply::InvalidCredentials | RateLimited(secs) | PolicyDenied | RadarChallenge | PendingExpired | EmailCompletionRequired | ServerError)`, like today's `next_refresh(Outcome::…)`.
   - **(C3)** Built instead, and enough for the code steps: `fake.reply_once(method, path, status, json)`, which answers the next request to any path once (a `429`, an outage, `one_time_code_too_many_attempts`), and `fake.pending_verification(email) -> (pending_token, email_verification_id)`, which leaves the state `email_verification_required` leaves, for seeding with `PendingBuilder::email_verification`. A typed `next_authenticate(Reply::…)` can wrap `reply_once` if a later unit wants it.
+- **(C7) Built:** `fake.organizations(workos_id, [("org_a", "Acme"), …])` (more than one → the code exchange answers `organization_selection_required`, and the selection grant signs in with that `org_id`); `fake.next_code_exchange(Continue::…)` and `fake.next_organization_selection(Continue::…)`, where `testing::Continue` is `VerifyEmail | TwoFactor | SsoRequired(ids) | AuthMethods(methods) | PendingExpired`, with the C0 bodies; `fake.next_revoke(Outcome::ServerError)`. They live on `FakeWorkos`, not on `Profile` (a store type), and in `src/testing/fake/orgs.rs` behind one hook in `authenticate`. `Continue::VerifyEmail` goes through C3's verification state, so `POST /email/verify` with `fake.last_verification_code(email)` finishes the sign-in. `.unverified()` stays out of the code exchange: `ModelStore`'s tests sign unverified users in through it.
 - **Helpers:**
   - `sign_in_with_password(&app, email, password)` posts to the real route with the CSRF cookie and returns the response, like `sign_in`;
   - `pending(&app, Step::TwoFactor, &fake)` seeds a pending session for page tests;
@@ -713,7 +733,7 @@ Milestone **"signin"**: target the v0.2 release next to webhooks. W6's reset mov
 | **C4 sign-up + invitations** | `POST /register`, `signin::register` library fn, strength errors, `invitation_token` accept + `InvitationAccepted`, `WorkosModel` `Refused` + session revoke | C2, C3 | Off by default (404); taken email; weak password `errors[]`; invite token → membership role in `Member` | 3 h |
 | **C5 password reset** ✅ | `/forgot-password`, `/reset-password`, `PasswordResetLinkCreated`, the README dashboard steps; W6's reset stub removed | C1 | Always "sent"; bad token → `passwords.token`; sessions revoked → next request logs out (**(C5)** the next request that refreshes) | 2 h |
 | **C6 TOTP** | Challenge (lazy `challenge_factor`) and enrolment (lazy factor, QR in props) | C2 | Challenge and enrolment round trips; reload creates no second challenge | 2.5 h |
-| **C7 orgs, SSO, OAuth** | Organization selection; `sso_required` redirect; auth-methods error; `GET /login` allow-list; callback continuations; `WORKOS_LOGOUT=revoke` | C1 | Google button → callback → verify-email step; crafted `connection_id` → 404 | 3 h |
+| **C7 orgs, SSO, OAuth** (built) | Organization selection; `sso_required` redirect; auth-methods error; `GET /login` allow-list; callback continuations; `WORKOS_LOGOUT=revoke` | C1 | Google button → callback → verify-email step; crafted `connection_id` → 404 (`tests/signin_orgs_sso.rs`) | 3 h |
 | **C8 Radar** | `signals_id` passthrough, `radar_auth_attempt_id` threading, email challenge step, `policy_denied` | C2, C4 | Fake Radar challenge round trip; blocked → generic error | 1.5 h |
 | **C9 docs + demo** | README section "Your own sign-in screens", the dashboard checklist (redirect URLs, email types, sign-up toggle, MFA), a demo page (plain HTML from one handler that switches on `step`, as the demo has no view engine), CHANGELOG | C2–C8 | Demo test runs password → verify → MFA against the fake | 2.5 h |
 

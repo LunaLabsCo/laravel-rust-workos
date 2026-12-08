@@ -125,8 +125,15 @@ async fn login_redirects_to_authkit_with_pkce_and_stores_the_state(app: Applicat
 
 #[laravel::test(app = create)]
 async fn login_passes_the_hints_through_and_nothing_else(app: Application) {
+    // With `signin`, `connection_id` is an allow-listed SSO button instead, a `404` by default
+    // (tests/signin_orgs_sso.rs).
+    let connection = if cfg!(feature = "signin") {
+        ""
+    } else {
+        "&connection_id=conn_1"
+    };
     let response = app
-        .get("/workos/login?screen_hint=sign-up&login_hint=taylor%40example.com&domain_hint=example.com&organization_id=org_01&redirect_uri=https://evil.test&connection_id=conn_1")
+        .get(format!("/workos/login?screen_hint=sign-up&login_hint=taylor%40example.com&domain_hint=example.com&organization_id=org_01&redirect_uri=https://evil.test{connection}"))
         .await;
 
     let location = response.header("location").expect("location");

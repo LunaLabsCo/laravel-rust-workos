@@ -55,6 +55,18 @@ fn create_with_logout_redirect() -> Application {
     builder(&[("WORKOS_LOGOUT_REDIRECT", "/goodbye")]).create()
 }
 
+fn create_with_revoke() -> Application {
+    builder(&[("WORKOS_LOGOUT", "revoke")]).create()
+}
+
+fn create_with_revoke_and_redirect() -> Application {
+    builder(&[
+        ("WORKOS_LOGOUT", "revoke"),
+        ("WORKOS_LOGOUT_REDIRECT", "/goodbye"),
+    ])
+    .create()
+}
+
 /// Logs in through login + callback; returns the callback response, for its cookies.
 async fn signed_in(app: &Application) -> TestResponse {
     let callback = laravel_workos::testing::sign_in(app, "user_01").await;
@@ -169,4 +181,71 @@ async fn logout_is_post_only(app: Application) {
     // It sits in the `web` group, so `PreventRequestForgery` guards it in a real browser (the test
     // client passes that check); a GET can't log anyone out.
     app.get("/workos/logout").await.assert_status(405);
+}
+
+// `WORKOS_LOGOUT=revoke`: an API call ends the WorkOS session; the browser never visits WorkOS.
+
+const REVOKE: &str = "/user_management/sessions/revoke";
+
+#[laravel::test(app = create_with_revoke)]
+async fn revoke_ends_the_workos_session_with_an_api_call(app: Application) {
+    let events = laravel::event::fake();
+    let fake = FakeWorkos::current().await;
+    let session = signed_in(&app).await;
+
+    let response = logout(&app).with_cookies_from(&session).await;
+
+    response.assert_redirect_to("/");
+    response.assert_guest();
+    response.assert_session_missing(SESSION_KEY);
+    let revokes: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == http::Method::POST && request.path == REVOKE)
+        .collect();
+    assert_eq!(revokes.len(), 1);
+    assert_eq!(
+        revokes[0].body.as_ref().expect("a body")["session_id"],
+        "session_test"
+    );
+    let signed_out = events.dispatched::<SignedOut>();
+    assert_eq!(signed_out.len(), 1);
+    assert_eq!(signed_out[0].session_id, "session_test");
+}
+
+#[laravel::test(app = create_with_revoke_and_redirect)]
+async fn revoke_returns_to_the_logout_redirect(app: Application) {
+    let session = signed_in(&app).await;
+    logout(&app)
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to("http://localhost/goodbye")
+        .assert_guest();
+}
+
+#[laravel::test(app = create_with_revoke)]
+async fn revoke_logs_out_locally_even_when_workos_is_down(app: Application) {
+    let events = laravel::event::fake();
+    let session = signed_in(&app).await;
+    FakeWorkos::current()
+        .await
+        .next_revoke(Outcome::ServerError);
+
+    let response = logout(&app).with_cookies_from(&session).await;
+
+    response.assert_redirect_to("/");
+    response.assert_guest();
+    response.assert_session_missing(SESSION_KEY);
+    assert_eq!(events.dispatched::<SignedOut>().len(), 1);
+}
+
+#[laravel::test(app = create_with_revoke)]
+async fn an_inertia_revoke_logout_is_a_plain_redirect(app: Application) {
+    let session = signed_in(&app).await;
+    logout(&app)
+        .header("x-inertia", "true")
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to("/")
+        .assert_guest();
 }

@@ -10,6 +10,7 @@
 //! | POST | `/workos/magic-code/verify` | [`verify_magic_code`] (`WORKOS_SIGNIN_MAGIC_CODE=true`) | C3 |
 //! | POST | `/workos/forgot-password` | [`send_reset_link`] (`WORKOS_SIGNIN_PASSWORD`, default on) | C5 |
 //! | POST | `/workos/reset-password` | [`reset_password`] (`WORKOS_SIGNIN_PASSWORD`, default on; not guest-only) | C5 |
+//! | POST | `/workos/organization` | [`select_organization`] | C7 |
 //!
 //! Every route sits in the `web` group (session, CSRF) behind `RedirectIfAuthenticated` (except
 //! `/reset-password`: a reset link may be opened signed in), and the step routes answer each
@@ -17,6 +18,15 @@
 //! - a plain form or an Inertia visit gets a redirect, with flashed `errors` on failure;
 //! - a request that expects JSON gets `200 {"next": null, "redirect": …}` once signed in,
 //!   `200 {"next": "<step>", …props}` for the next step, or `422 {message, errors}`.
+//!
+//! Two WorkOS answers send the visitor elsewhere instead ([`elsewhere`], C7), from any route and
+//! from the callback:
+//! - `sso_required`: a new login through the first connection WorkOS named (`409` location for
+//!   Inertia; JSON `200 {"next": "sso", "redirect": url}`). The connection comes from WorkOS, so
+//!   `GET {prefix}/login`'s allow-list doesn't apply;
+//! - `organization_authentication_methods_required`: the login page with an `email` error and the
+//!   allowed methods flashed for [`props`](crate::signin::props) (JSON
+//!   `422 {message, errors, "next": "methods", auth_methods}`).
 
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
 use laravel::rate_limit::{self, Limit};
@@ -27,14 +37,19 @@ use workos::AuthenticateResponse;
 
 use crate::config::WorkosConfig;
 use crate::signin::{
-    Action, Continuation, MAX_FAILURES, PendingSignIn, PendingState, SignInError, Step,
+    AUTH_METHODS_FLASH, Action, Continuation, MAX_FAILURES, PendingSignIn, PendingState,
+    SignInError, Step,
 };
 
+mod callback;
 mod magic;
+mod organization;
 mod reset;
 mod verify;
 
+pub(super) use self::callback::answer as callback_answer;
 pub use self::magic::{send_magic_code, verify_magic_code};
+pub use self::organization::select_organization;
 pub use self::reset::{reset_password, send_reset_link};
 pub use self::verify::{resend_verification, verify_email};
 
@@ -52,6 +67,7 @@ pub(super) fn register(router: &mut laravel::routing::Router, config: &WorkosCon
         .group(|router| {
             router.post("/email/verify", verify_email);
             router.post("/email/verification-notification", resend_verification);
+            router.post("/organization", select_organization);
             if magic_code {
                 router.post("/magic-code", send_magic_code);
                 router.post("/magic-code/verify", verify_magic_code);
@@ -151,7 +167,7 @@ async fn answer_grant(
             Ok(continuation) => {
                 next_step(&request, session, Some(&state), continuation, &state.email).await
             }
-            Err(error) => code_failed(&request, session, state, map(error)),
+            Err(error) => code_failed(&request, session, state, map(error)).await,
         },
     }
 }
@@ -229,10 +245,11 @@ async fn step_response(
     Ok(redirect.into_response())
 }
 
-/// A failed code step. A wrong code counts: the [`MAX_FAILURES`]th ends the sign-in, as WorkOS
+/// A failed step. A wrong code counts: the [`MAX_FAILURES`]th ends the sign-in, as WorkOS
 /// itself refuses the pending token after 3 (C0 spike). WorkOS's own `too many attempts`, or a
-/// dead pending token, ends it too. Anything else is the error as it is.
-fn code_failed(
+/// dead pending token, ends it too. `sso_required` and auth methods go [`elsewhere`]. Anything
+/// else is the error as it is.
+async fn code_failed(
     request: &Request,
     session: &Session,
     mut state: PendingState,
@@ -248,8 +265,85 @@ fn code_failed(
             Err(SignInError::InvalidCode.into())
         }
         error if error.ends_pending() => start_again(request, session, error),
-        error => Err(error.into()),
+        error => {
+            let restart = Restart {
+                email: Some(state.email.clone()),
+                return_to: state.return_to.clone(),
+            };
+            match elsewhere(request, session, error, restart).await {
+                Ok(answer) => answer,
+                Err(error) => Err(error.into()),
+            }
+        }
     }
+}
+
+/// Where [`elsewhere`] restarts a sign-in.
+#[derive(Clone, Debug, Default)]
+struct Restart {
+    /// The email, as `login_hint` for an SSO login.
+    email: Option<String>,
+    /// Where the restarted sign-in lands (its `LoginState`'s previous URL).
+    return_to: Option<String>,
+}
+
+/// The answer when WorkOS sends the sign-in elsewhere, or `Err` with any other error:
+/// - `sso_required`: forgets the pending sign-in and starts a login through the first
+///   connection WorkOS named;
+/// - `organization_authentication_methods_required`: forgets the pending sign-in, and goes to the
+///   login page with an `email` error and the allowed methods flashed.
+async fn elsewhere(
+    request: &Request,
+    session: &Session,
+    error: SignInError,
+    restart: Restart,
+) -> Result<laravel::Result<Response>, SignInError> {
+    match error {
+        SignInError::SsoRequired { connection_ids } if !connection_ids.is_empty() => {
+            crate::signin::forget(session);
+            Ok(sso_login(request, session, connection_ids, restart).await)
+        }
+        SignInError::AuthMethodsRequired { ref methods, .. } => {
+            crate::signin::forget(session);
+            let config = super::config();
+            let input = error
+                .invalid_input(&config.signin.messages)
+                .unwrap_or_default();
+            if request.expects_json() {
+                let body = json!({
+                    "message": input.to_string(),
+                    "errors": input,
+                    "next": "methods",
+                    "auth_methods": methods,
+                });
+                return Ok(Ok(
+                    Response::new(Json(body)).with_status(StatusCode::UNPROCESSABLE_ENTITY)
+                ));
+            }
+            Ok(Ok(Redirect::to(config.signin.pages.login())
+                .with(AUTH_METHODS_FLASH, methods)
+                .with_errors(input)
+                .into_response()))
+        }
+        error => Err(error),
+    }
+}
+
+/// A new login through SSO connection `connection_ids[0]`.
+async fn sso_login(
+    request: &Request,
+    session: &Session,
+    connection_ids: Vec<String>,
+    restart: Restart,
+) -> laravel::Result<Response> {
+    let config = super::config();
+    let connection = connection_ids.into_iter().next().unwrap_or_default();
+    let authorize = super::login::Authorize::connection(connection, restart.email);
+    let url = super::login::start(session, &config, authorize, restart.return_to).await?;
+    if request.expects_json() {
+        return Ok(Json(json!({ "next": "sso", "redirect": url })).into_response());
+    }
+    super::redirect(super::is_inertia(request), &url)
 }
 
 /// One attempt at `key` under `limit`. Over the limit, a field error on `field` with the throttle

@@ -212,6 +212,7 @@ Every setting is read from the environment. You can also change the `WorkosConfi
 | `WORKOS_LOGOUT_REDIRECT` | none (WorkOS's dashboard default) | The `return_to` for WorkOS's logout URL |
 | `WORKOS_USER_CACHE_TTL` | `300` | Seconds `WorkosApiStore` caches a user |
 | `WORKOS_REFRESH_OUTAGE` | `logout` | `keep`: a WorkOS outage during a refresh answers `503` and keeps the session ([below](#sessions-refresh-and-logout)) |
+| `WORKOS_LOGOUT` | `redirect` | `revoke`: logout revokes the WorkOS session with an API call and redirects straight to `WORKOS_LOGOUT_REDIRECT` (or `/`), never through WorkOS's domain. A failed revoke is logged; the local logout happens either way |
 | `WORKOS_WEBHOOK_SECRET` | none | `webhooks` (v0.2): read and validated, unused in 0.1 |
 | `WORKOS_WEBHOOK_PATH` | `/webhooks/workos` | `webhooks` (v0.2): read and validated, unused in 0.1 |
 | `WORKOS_SYNC_DELETE` | `false` | `webhooks` (v0.2): read, unused in 0.1 |
@@ -380,7 +381,7 @@ Your app's existing tests don't need `WORKOS_*` values or the fake: guests and p
 | `store-db` | `DbStore` + its migration; needs a driver | no |
 | `sqlite` / `postgres` / `mysql` | The matching Laravel Rust database driver | no |
 | `testing` | The test kit (enables `store-memory`) | no |
-| `signin` | Your own sign-in screens over WorkOS User Management (enables `session-laravel`). **0.2 work in progress:** the core (`PendingSignIn`, `signin::props`, `SignInError`, `WORKOS_SIGNIN_*` config) and [password reset](#password-reset-signin); no sign-in routes yet. Design: `docs/design/custom-signin.md` | no |
+| `signin` | Your own sign-in screens over WorkOS User Management (enables `session-laravel`). **0.2 work in progress:** the core (`PendingSignIn`, `signin::props`, `SignInError`, `WORKOS_SIGNIN_*` config), the email-verification and magic-code steps, [password reset](#password-reset-signin), the `GET /workos/login` button allow-list, the callback's continuations and `POST /workos/organization`; the password and sign-up routes come next. Design: `docs/design/custom-signin.md` | no |
 | `session-sealed` | Tokens in a sealed cookie; `with_workos_sealed()` | no (**v0.3, not implemented**) |
 | `store-model` | `ModelStore<M>` over your own model; needs a driver | no |
 | `webhooks` | `POST /webhooks/workos`, user sync, typed events, Events API poller | no (**v0.2, not implemented**) |
