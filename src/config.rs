@@ -95,7 +95,13 @@ pub struct RoutesConfig {
     /// The route prefix (`WORKOS_PREFIX`), such as `/workos`. Starts with `/`, no trailing `/`.
     pub prefix: String,
     /// Mark our login route as the app's login page, so `Authenticate` sends guests to it
-    /// (`WORKOS_MARK_LOGIN_PAGE`). Turn it off when the app marks its own login page.
+    /// (`WORKOS_MARK_LOGIN_PAGE`).
+    ///
+    /// Only the auth registration can mark a page, so this has an effect only with `with_workos`,
+    /// `laravel_workos::auth` or [`auth::mark_login_page`](crate::auth::mark_login_page), and only
+    /// when [`enabled`](Self::enabled). It does nothing in the provider-only setup, with
+    /// `WORKOS_ROUTES=false`, or when the app already marked its own login page (the app's wins).
+    /// Turn it off when the app marks its page in a `with_auth` after `with_workos`.
     pub mark_login_page: bool,
 }
 

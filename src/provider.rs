@@ -46,7 +46,18 @@ fn validate(app: &Container) -> laravel::Result<()> {
 }
 
 /// The provider for session-laravel with store `S`. Added by
-/// `with_workos::<S>()`.
+/// `with_workos::<S>()`, or by the app itself when it keeps its own session guard:
+///
+/// ```ignore
+/// Application::configure()
+///     .with_auth(|auth, _| { auth.session::<model::Users<User>>(); }) // the app's own guard
+///     .with_providers(|providers| {
+///         providers.add(WorkosServiceProvider::<ModelStore<User>>::new());
+///     })
+/// ```
+///
+/// Added alone, it doesn't mark our login route as the login page (only the auth registration
+/// can); add `.with_auth(laravel_workos::auth::mark_login_page)` for that.
 ///
 /// Registers:
 ///
@@ -61,7 +72,9 @@ fn validate(app: &Container) -> laravel::Result<()> {
 /// - [`WorkosSession<S>`](crate::session::laravel::WorkosSession) at the end of the `web` group,
 ///   after `StartSession`.
 ///
-/// Boot validates the config and warns when `SESSION_DRIVER=cookie` (the tokens are about 2 KB).
+/// Boot validates the config, fails when no session guard logs in `S::User` (so a misconfigured
+/// app doesn't start, rather than failing after WorkOS used up a login code), and warns when
+/// `SESSION_DRIVER=cookie` (the tokens are about 2 KB).
 ///
 /// W* add the webhook route and commands (`webhooks`).
 #[cfg(feature = "session-laravel")]
@@ -109,6 +122,7 @@ impl<S: crate::store::UserStore> ServiceProvider for WorkosServiceProvider<S> {
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         validate(app)?;
+        require_session_guard::<S>(app).await?;
         if app.config().session.driver == laravel::config::session::Driver::Cookie {
             tracing::warn!(
                 "laravel-rust-workos keeps the WorkOS tokens (about 2 KB) in the session, and \
@@ -118,6 +132,30 @@ impl<S: crate::store::UserStore> ServiceProvider for WorkosServiceProvider<S> {
         }
         Ok(())
     }
+}
+
+/// Boot: fail when no session guard logs in `S::User`, before a login sends anyone to WorkOS (the
+/// callback would fail only after WorkOS used up the code).
+///
+/// The guard's provider doesn't matter, only its user type: the app's own
+/// `auth.session::<model::Users<User>>()` serves `ModelStore<User>`. Reads the framework's auth
+/// registry, which `laravel` doesn't re-export (`laravel-rust-http` is pinned exactly; FW-12).
+#[cfg(feature = "session-laravel")]
+async fn require_session_guard<S: crate::store::UserStore>(app: &Container) -> laravel::Result<()> {
+    let registry = app.resolve::<laravel_http::auth::Registry>().await?;
+    if registry.definition::<S::User>().is_ok() {
+        return Ok(());
+    }
+    let user = std::any::type_name::<S::User>();
+    let store = std::any::type_name::<S>();
+    Err(laravel::Error::msg(format!(
+        "laravel-rust-workos: no session guard logs in `{user}`, the user type of `{store}`, so \
+         WorkOS users can't be signed in. Use `with_workos::<{store}>()`, which registers the guard \
+         and our provider, instead of adding `WorkosServiceProvider` by hand. If the app has its \
+         own session guard (such as `auth.session::<model::Users<User>>()`), use \
+         `WorkosServiceProvider::<ModelStore<User>>` (feature `store-model`), so WorkOS users sign \
+         in as your `User`."
+    )))
 }
 
 /// The provider for session-sealed (v0.3). **Not implemented in 0.1:** registering it panics.

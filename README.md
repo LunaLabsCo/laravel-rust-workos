@@ -4,7 +4,7 @@
 
 > **Unaffiliated community package.** This crate is not made, endorsed or supported by Laravel or WorkOS. The `laravel-rust-` prefix follows the framework's naming so the crate is easy to find; it doesn't make the crate official. It follows the PHP [`laravel/workos`](https://github.com/laravel/workos) package wherever Rust and Laravel Rust allow; [Differences from laravel/workos](#differences-from-laravelworkos-php) lists where it doesn't.
 
-**Status: 0.1.** AuthKit login, the session-laravel mode, the memory, WorkOS API and database stores, roles and permissions in policies, and the testing kit are implemented. Sealed-cookie sessions, webhooks and `ModelStore` are planned for 0.2 and 0.3: their features compile but [aren't implemented yet](#not-implemented-yet).
+**Status: 0.1, plus `ModelStore` (unreleased).** AuthKit login, the session-laravel mode, the memory, WorkOS API, database and model stores, roles and permissions in policies, and the testing kit are implemented. Sealed-cookie sessions and webhooks are planned for 0.2 and 0.3: their features compile but [aren't implemented yet](#not-implemented-yet).
 
 ## Install
 
@@ -17,6 +17,21 @@ laravel-rust-workos = "0.1"
 The `workos` SDK builds [`aws-lc-rs`](https://crates.io/crates/aws-lc-rs), which needs `cmake` and a C compiler on the build machine.
 
 ## Setup
+
+Laravel Rust 0.2 allows one session guard per app, so the setup depends on whether your app already logs users in:
+
+- **A new app** without login: [`with_workos::<Store>()`](#a-new-app) registers our provider and the session guard.
+- **An app that already has login**, such as one from the official starter kit (`auth.session::<model::Users<User>>()`): keep your guard and add only our provider, with [`ModelStore<User>`](#an-app-that-already-has-login). WorkOS users then sign in as your own `User`, and password login keeps working.
+
+Either way, set the credentials from the WorkOS dashboard in `.env`, and register the redirect URL there too:
+
+```dotenv
+WORKOS_CLIENT_ID=client_...
+WORKOS_API_KEY=sk_...
+WORKOS_REDIRECT_URL=https://app.test/workos/callback
+```
+
+### A new app
 
 One line in your application builder:
 
@@ -40,25 +55,124 @@ Application::configure()
     .with_auth(|auth, config| laravel_workos::auth::<WorkosApiStore>(auth, config))
 ```
 
-Your own `with_auth` calls still work, but don't register a second session guard: the framework allows one.
+Your own `with_auth` calls still work, but they must not register a session guard. If your app already registered one before `with_workos`, the app panics at startup with a message that points at your `with_workos` line and shows the [existing-app setup](#an-app-that-already-has-login). If your guard is registered after `with_workos`, the framework panics at your `auth.session` line instead ("the session guard already logs in …").
 
-Then set the credentials from the WorkOS dashboard in `.env`, and register the redirect URL there too:
+### An app that already has login
 
-```dotenv
-WORKOS_CLIENT_ID=client_...
-WORKOS_API_KEY=sk_...
-WORKOS_REDIRECT_URL=https://app.test/workos/callback
+Keep your guard and your login page, and add `ModelStore<User>` over your own model. Enable `store-model` and a database driver:
+
+```toml
+laravel-rust-workos = { version = "0.1", features = ["store-model", "sqlite"] }
 ```
+
+**1. A migration** for the two columns the PHP package adds. `workos_id` is nullable because your password users don't have one:
+
+```rust
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .alter("users", |table| {
+            table.string("workos_id").nullable().unique();
+            table.text("avatar").nullable();
+        })
+        .await
+}
+```
+
+**2. The columns on your model, and `WorkosModel`.** The crate finds users by `workos_id`. Creating and updating them is yours, with your own `create!` and `update!`, like the PHP package's `createUsing` and `updateUsing`:
+
+```rust
+use laravel::model::{create, update};
+use laravel_workos::store::{Profile, WorkosModel};
+
+#[model]
+#[derive(Authenticatable)]
+pub struct User {
+    // … your existing fields, including `password` and `remember_token` …
+    pub workos_id: Option<String>,
+    pub avatar: Option<String>,
+}
+
+impl WorkosModel for User {
+    fn workos_id(&self) -> Option<&str> {
+        self.workos_id.as_deref()
+    }
+
+    // First sign-in: PHP's `createUsing`.
+    async fn create_from_profile(profile: &Profile) -> laravel::Result<Self> {
+        create!(User {
+            name: profile.name().unwrap_or_default(),
+            email: profile.email.clone(),
+            email_verified_at: laravel::now(),
+            workos_id: profile.workos_id.clone(),
+            avatar: profile.avatar_url.clone().unwrap_or_default(),
+            // Required by the `Authenticatable` derive: an unguessable password, so the user
+            // signs in with WorkOS (or after a password reset).
+            password: laravel::str::random(64),
+        })
+        .await
+    }
+
+    // Later sign-ins: PHP's `updateUsing`, which updates only the avatar.
+    async fn update_from_profile(&mut self, profile: &Profile) -> laravel::Result<()> {
+        update!(self { avatar: profile.avatar_url.clone().unwrap_or_default() }).await
+    }
+
+    // Optional: link an existing password user on their first WorkOS sign-in.
+    async fn find_existing(profile: &Profile) -> laravel::Result<Option<Self>> {
+        // Only an email WorkOS verified. Without this check, anyone who adds your user's email
+        // to their own WorkOS account, unverified, signs in as your user.
+        if !profile.email_verified {
+            return Ok(None);
+        }
+        User::first_where(User::email.eq(&profile.email)).await
+    }
+
+    async fn link(&mut self, profile: &Profile) -> laravel::Result<()> {
+        update!(self {
+            workos_id: profile.workos_id.clone(),
+            avatar: profile.avatar_url.clone().unwrap_or_default(),
+        })
+        .await
+    }
+}
+```
+
+On the callback, the user with the WorkOS ID is updated; otherwise a user from `find_existing` is linked (its `workos_id` is written, so later sign-ins find it directly); otherwise a user is created and `UserRegistered` fires. `find_existing` defaults to `None`, like PHP, which never links. A user that `find_existing` returns but that is already linked to a different WorkOS user is refused (a `500`), never relinked. Likewise, a WorkOS user with an unverified email that an existing user already has isn't linked: creating them breaks your unique `email` index, so that sign-in fails with a `500` instead of reaching the existing account.
+
+**3. Our provider, next to your guard:**
+
+```rust
+use laravel_workos::WorkosServiceProvider;
+use laravel_workos::store::ModelStore;
+
+Application::configure()
+    .with_auth(|auth, _| {
+        auth.session::<model::Users<User>>(); // yours, unchanged
+    })
+    .with_providers(|providers| {
+        providers.add(WorkosServiceProvider::<ModelStore<User>>::new());
+    })
+```
+
+**4. A link to our login route** from your login page, such as "Sign in with WorkOS" pointing at `url::route(laravel_workos::routes::login, ())`. Your login page stays the app's login page: this setup doesn't mark ours. To make ours the login page instead, add `.with_auth(laravel_workos::auth::mark_login_page)` and drop your `#[auth::page(login)]`.
+
+The provider checks at boot that a session guard logs in the store's user type, and fails with what to change otherwise (for example `WorkosServiceProvider::<WorkosApiStore>` next to a guard for your `User`). So a misconfigured app doesn't start, instead of failing after WorkOS has used up a login code.
+
+Users who signed in with a password have no WorkOS session, so they have no `Member<User>`: `Option<Member<User>>` is `None`, a `Member<User>` extractor answers `401`, and `request.authorize::<Member<User>, ..>` denies with `403`. Authorize them against `User` instead.
+
+The `Authenticatable` derive requires the `password` and `remember_token` columns (FW-7 upstream would lift that). An app with password login already has them.
+
+### Routes
 
 You get these routes, in the `web` group:
 
 | Method | Path | Handler |
 | --- | --- | --- |
-| GET | `/workos/login` | `laravel_workos::routes::login`, marked as the app's login page |
+| GET | `/workos/login` | `laravel_workos::routes::login`, marked as the app's login page by `with_workos` (see `WORKOS_MARK_LOGIN_PAGE`) |
 | GET | `/workos/callback` | `laravel_workos::routes::callback` |
 | POST | `/workos/logout` | `laravel_workos::routes::logout` (CSRF-protected, like any `web` POST) |
 
-Guests that hit an `Authenticate` route are sent to `/workos/login`. After the callback the user lands on the page they came from (same origin only), or on `WORKOS_HOME`. Logout ends the local session and then redirects to WorkOS's logout URL, which ends the WorkOS session and returns to `WORKOS_LOGOUT_REDIRECT`.
+Guests that hit an `Authenticate` route are sent to the app's login page: `/workos/login` with `with_workos`, unless the app marks its own. After the callback the user lands on the page they came from (same origin only), or on `WORKOS_HOME`. Logout ends the local session and then redirects to WorkOS's logout URL, which ends the WorkOS session and returns to `WORKOS_LOGOUT_REDIRECT`.
 
 ### Configuration
 
@@ -72,7 +186,7 @@ Every setting is read from the environment. You can also change the `WorkosConfi
 | `WORKOS_BASE_URL` | `https://api.workos.com` | API base URL |
 | `WORKOS_ROUTES` | `true` | `false` registers none of our routes |
 | `WORKOS_PREFIX` | `/workos` | Route prefix |
-| `WORKOS_MARK_LOGIN_PAGE` | `true` | Mark our login route as the login page; set `false` when the app marks its own |
+| `WORKOS_MARK_LOGIN_PAGE` | `true` | Mark our login route as the app's login page. It only has an effect with `with_workos` (or `laravel_workos::auth`, or `auth::mark_login_page`) **and** our routes registered. It does nothing in the provider-only setup, with `WORKOS_ROUTES=false`, or when the app already marks its own login page with `#[auth::page(login)]` (the app's wins). Set `false` when the app marks its page in a `with_auth` after `with_workos`, which would clash |
 | `WORKOS_HOME` | `/` | Where the callback lands when there is no previous page |
 | `WORKOS_LOGOUT_REDIRECT` | none (WorkOS's dashboard default) | The `return_to` for WorkOS's logout URL |
 | `WORKOS_USER_CACHE_TTL` | `300` | Seconds `WorkosApiStore` caches a user |
@@ -83,7 +197,7 @@ Every setting is read from the environment. You can also change the `WorkosConfi
 | `WORKOS_COOKIE_PREVIOUS_PASSWORDS` | empty | `session-sealed` (v0.3): comma-separated; read and validated, unused in 0.1 |
 | `WORKOS_COOKIE_NAME` | `wos-session` | `session-sealed` (v0.3): read and validated, unused in 0.1 |
 
-Like the PHP package, missing credentials are reported when they are first needed, so the app and its tests boot without them. A value that is set but malformed (a relative redirect URL, a bad prefix, a cookie password that isn't 64 hex characters) fails at boot.
+Like the PHP package, missing credentials are reported when they are first needed (our login, callback and logout routes, a token refresh, or a `WorkosApiStore` cache miss), so the app and its existing tests run without them: guests and password users never touch the WorkOS client. A value that is set but malformed (a relative redirect URL, a bad prefix, a cookie password that isn't 64 hex characters) fails at boot.
 
 ## Policies and handlers
 
@@ -126,6 +240,7 @@ The store decides where the local user comes from. Each store is its own type, a
 | --- | --- | --- | --- |
 | `WorkosApiStore` | `store-workos` (default) | `WorkosUser` (ID = WorkOS user ID) | No table. Users come from the WorkOS API through the Laravel cache. |
 | `DbStore` | `store-db` + a driver | `DbUser` (`i64` ID) | A `users` table with the PHP package's columns, plus a migration. |
+| `ModelStore<M>` | `store-model` + a driver | your model `M` | Your own model, through your own guard. See [An app that already has login](#an-app-that-already-has-login). |
 | `MemoryStore` | `store-memory` | `WorkosUser` | In memory, seedable; for tests, previews and demos. |
 
 ### `WorkosApiStore` and the cache
@@ -156,6 +271,25 @@ The WorkOS access and refresh tokens live in the Laravel session (about 2 KB). O
 
 > **`SESSION_DRIVER=cookie`:** the cookie driver puts the whole session, tokens included, in one cookie, which gets close to the browser's 4 KB limit. The provider logs a warning at boot. Use the file, database or redis session driver.
 
+> **`SESSION_DRIVER=database` with `WorkosApiStore` or `MemoryStore`:** these stores' user IDs are WorkOS user IDs (`user_01…`), strings. The framework's `sessions` table (`laravel::session::table!()`) has a `BIGINT` `user_id`, which PostgreSQL and MySQL refuse a string for, so the session write after the callback fails with a `500` (sqlite accepts it, so tests on sqlite don't show it). Replace the macro with the migration it stands for, and make `user_id` a string, as the framework's session docs suggest for UUIDs:
+>
+> ```rust
+> pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+>     tx.schema()
+>         .create("sessions", |table| {
+>             table.string("id").primary();
+>             table.string("user_id").nullable().index(); // was `big_integer`
+>             table.string("ip_address").length(45).nullable();
+>             table.text("user_agent").nullable();
+>             table.long_text("payload");
+>             table.timestamp("last_activity").index();
+>         })
+>         .await
+> }
+> ```
+>
+> On a table that already exists, change the column in a new migration (or recreate the table: sessions can be dropped). `DbStore` (`i64` IDs) and `ModelStore<User>` (your model's key) fit the framework's table as it is, and so does the PHP package, whose starter kit keeps local users with integer IDs.
+
 ### Several servers
 
 The refresh single-flight is per process. Servers that share sessions without sticky routing can still race on a refresh token rotation, and the loser is logged out. Use sticky sessions for now.
@@ -177,16 +311,37 @@ Listen with `app.events().listen(|event: Event<SignedIn>| async move { … })`.
 The `testing` feature (use it in `[dev-dependencies]`) has these helpers:
 
 - `FakeWorkos`: an in-process WorkOS that serves JWKS, code and refresh grants, users, events and session revocation, and records every request.
-- `TestWorkos::install(builder, &fake)`: makes the app use the fake.
+- `TestWorkos::install(builder, &fake)`: makes the app use the fake. In a test body, `FakeWorkos::current().await` returns it.
+- `sign_in(&app, "user_01")`: a real sign-in through our login and callback routes against the fake (it handles the OAuth `state`). Await it for the callback's response, and pass that to `.with_cookies_from(..)`.
 - `TokenBuilder`: mints access tokens that pass the SDK's checks.
 - `MemberBuilder`: builds a member for `acting_as(&member)`.
+- `ActingAsMember::acting_as_member(&member)`: acts as the member *and* its user. Plain `acting_as(&member)` works on `web` routes, where our middleware copies the member's user to the session guard; `acting_as_member` also works outside the `web` group.
 - `session_with_tokens(&tokens)`: exercises the real middleware.
 
 ```rust
-let user = WorkosUser::from(&profile("user_01", "ada@example.com"));
-let member = MemberBuilder::new(user).org("org_acme").permissions(["projects:read"]).build();
-app.get("/orgs/org_acme/projects").acting_as(&member).await.assert_ok();
+use laravel_workos::testing::{ActingAsMember, FakeWorkos, MemberBuilder, TestWorkos, profile, sign_in};
+
+fn create() -> Application {
+    let fake = FakeWorkos::new("client_test").user(profile("user_01", "ada@example.com"));
+    TestWorkos::install(app::configure(), &fake).create()
+}
+
+#[laravel::test(app = create)]
+async fn signs_in(app: Application) {
+    let signed_in = sign_in(&app, "user_01").await;
+    app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+}
+
+#[laravel::test(app = create)]
+async fn members_reach_policies(app: Application) {
+    let user = WorkosUser::from(&profile("user_01", "ada@example.com"));
+    let member = MemberBuilder::new(user).org("org_acme").permissions(["projects:read"]).build();
+    app.get("/orgs/org_acme/projects").acting_as(&member).await.assert_ok();
+    app.get("/api/projects").acting_as_member(&member).await.assert_ok(); // outside `web`
+}
 ```
+
+Your app's existing tests don't need `WORKOS_*` values or the fake: guests and password users never reach the WorkOS client.
 
 [`examples/demo`](https://github.com/LunaLabsCo/laravel-rust-workos/tree/main/examples/demo) is a complete app: login, a policy, logout. Its test runs the whole flow against `FakeWorkos`.
 
@@ -201,14 +356,14 @@ app.get("/orgs/org_acme/projects").acting_as(&member).await.assert_ok();
 | `sqlite` / `postgres` / `mysql` | The matching Laravel Rust database driver | no |
 | `testing` | The test kit (enables `store-memory`) | no |
 | `session-sealed` | Tokens in a sealed cookie; `with_workos_sealed()` | no (**v0.3, not implemented**) |
-| `store-model` | `ModelStore<M>` over your own model | no (**v0.2, not implemented**) |
+| `store-model` | `ModelStore<M>` over your own model; needs a driver | no |
 | `webhooks` | `POST /webhooks/workos`, user sync, typed events, Events API poller | no (**v0.2, not implemented**) |
 
 `session-laravel` needs a store. The features are additive: you can compile several stores, and you pick one by naming it.
 
 ### Not implemented yet
 
-`session-sealed`, `store-model` and `webhooks` compile, so their planned API is visible on docs.rs, but their functions panic with `todo!()` in 0.1. Don't enable them in an app yet. The account routes (password reset, email change, account deletion) and the `workos:cookie-password` and `workos:sync-events` commands are also planned for later releases.
+`session-sealed` and `webhooks` compile, so their planned API is visible on docs.rs, but their functions panic with `todo!()`. Don't enable them in an app yet. That includes the webhook sync of every store (`UserStore::apply`), `ModelStore`'s too. The account routes (password reset, email change, account deletion) and the `workos:cookie-password` and `workos:sync-events` commands are also planned for later releases.
 
 ## Differences from laravel/workos (PHP)
 
@@ -222,6 +377,9 @@ These are deliberate deviations from the PHP package:
 - **A failed refresh that expects JSON gets a `401`.** Other requests are redirected to `/`, like PHP.
 - **A guest authorizing against `Member<U>` gets `403`, not `500`.** This applies on `web` routes only, where our middleware runs.
 - **Error statuses for WorkOS failures:** when WorkOS answers a server-side call with a 4xx (such as a bad API key), the response is a `500`, because the browser didn't cause it. A `429` from WorkOS becomes a `503`, and an outage or a timeout becomes a `502`, `503` or `504`. A callback code that WorkOS rejects is a `400`, and a bad or missing login state is a `403`, like PHP.
+- **`ModelStore` links existing users only through a hook, and writes the link.** PHP finds by `workos_id` and otherwise creates, unless the app passes its own `findUsing`. Here `WorkosModel::find_existing` (default `None`) can return an existing user, such as one with the same verified email; the store then calls `WorkosModel::link`, which writes `workos_id`, so later sign-ins find the user by WorkOS ID instead of matching again. A user already linked to another WorkOS user is refused. Creating and updating are the app's `WorkosModel` hooks, where PHP has defaults (`createUsing` sets name, email, `email_verified_at`, `workos_id` and avatar; `updateUsing` sets the avatar): the README example does the same.
+- **The provider fails at boot when no session guard logs in the store's user.** PHP only fails at the callback.
+- **An app's own login page wins.** When the app marks its own login page, `with_workos` doesn't mark ours, whatever `WORKOS_MARK_LOGIN_PAGE` says.
 - **`WorkosApiStore` has no PHP counterpart.** It has no table, so "first sign-in" is tracked with a cache marker (see above). `DbStore` matches PHP's columns and its create and update rules.
 - **User names skip blank parts.** A user with no first or last name gets no name. PHP joins the raw values, which gives `" "`.
 - **The tokens are kept under one `workos` session key.** PHP keeps them in separate `workos_access_token` and `workos_refresh_token` keys, so sessions don't carry over between a PHP and a Rust app.
@@ -233,7 +391,7 @@ These are deliberate deviations from the PHP package:
 | --- | --- | --- | --- |
 | 0.1 | =0.2.0 | =3.7.0 | 1.99 |
 
-The crate uses two hidden framework APIs, `laravel-rust-http`'s `RequestUser::insert` and `AuthConfig::__page`, so it pins Laravel Rust exactly. Every framework release needs a release of this crate. The upstream changes that would remove these workarounds are listed in [`docs/UPSTREAM.md`](https://github.com/LunaLabsCo/laravel-rust-workos/blob/main/docs/UPSTREAM.md).
+The crate uses hidden framework APIs (`laravel-rust-http`'s `RequestUser::insert` and auth `Registry`, `AuthConfig::__page`, `AuthConfig`'s `Debug` output, and `laravel::model::__query` for `ModelStore`), so it pins Laravel Rust exactly. Every framework release needs a release of this crate. The upstream changes that would remove these workarounds are listed in [`docs/UPSTREAM.md`](https://github.com/LunaLabsCo/laravel-rust-workos/blob/main/docs/UPSTREAM.md).
 
 ## Development
 

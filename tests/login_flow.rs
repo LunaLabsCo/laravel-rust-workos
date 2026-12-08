@@ -1,8 +1,6 @@
 //! U6: login → AuthKit → callback, against `FakeWorkos`, plus the route and login-page switches.
 #![cfg(all(feature = "testing", feature = "session-laravel"))]
 
-use std::cell::RefCell;
-
 use http::Method;
 use laravel::Application;
 use laravel::auth::{Auth, Authenticate};
@@ -13,22 +11,11 @@ use laravel_workos::WithWorkos;
 use laravel_workos::events::{SignedIn, UserRegistered};
 use laravel_workos::session::{LOGIN_STATE_KEY, SESSION_KEY, TokenSet};
 use laravel_workos::store::{MemoryStore, WorkosUser};
-use laravel_workos::testing::{FakeWorkos, TestWorkos, profile};
+use laravel_workos::testing::{self, FakeWorkos, TestWorkos, profile};
 
 const CLIENT: &str = "client_test";
 const AUTHORIZE: &str = "https://api.workos.com/user_management/authorize";
 const AUTHENTICATE: &str = "/user_management/authenticate";
-
-thread_local! {
-    /// The fake the app factory installed. `#[laravel::test]` runs the factory and the test on the
-    /// test's own thread, so the test body reads the same fake.
-    static FAKE: RefCell<Option<FakeWorkos>> = const { RefCell::new(None) };
-}
-
-fn fake() -> FakeWorkos {
-    FAKE.with(|fake| fake.borrow().clone())
-        .expect("the app factory installs a FakeWorkos")
-}
 
 fn env(vars: &[(&str, &str)]) -> Env {
     let mut env = Env::default();
@@ -63,7 +50,6 @@ fn builder(vars: &[(&str, &str)]) -> ApplicationBuilder {
     let fake = FakeWorkos::new(CLIENT)
         .user(profile("user_01", "taylor@example.com"))
         .user(profile("user_02", "abigail@example.com"));
-    FAKE.with(|slot| *slot.borrow_mut() = Some(fake.clone()));
     let builder = Application::configure()
         .replace_env(env(vars))
         .with_workos::<MemoryStore>()
@@ -94,17 +80,11 @@ fn state_of(login: &TestResponse) -> String {
 /// Starts a login, then comes back from AuthKit as WorkOS user `code` (FakeWorkos treats the code
 /// as the user ID). Returns the callback response.
 async fn sign_in(app: &Application, from: Option<&TestResponse>, code: &str) -> TestResponse {
-    let mut login = app.get("/workos/login");
-    if let Some(previous) = from {
-        login = login.with_cookies_from(previous);
+    let sign_in = testing::sign_in(app, code).header("user-agent", "TestBrowser/1.0");
+    match from {
+        Some(previous) => sign_in.from(previous).await,
+        None => sign_in.await,
     }
-    let login = login.await;
-    login.assert_redirect();
-    let state = state_of(&login);
-    app.get(format!("/workos/callback?code={code}&state={state}"))
-        .header("user-agent", "TestBrowser/1.0")
-        .with_cookies_from(&login)
-        .await
 }
 
 #[laravel::test(app = create)]
@@ -160,7 +140,7 @@ async fn an_inertia_login_gets_a_409_location(app: Application) {
 #[laravel::test(app = create)]
 async fn a_guest_is_sent_to_login_and_comes_back_signed_in(app: Application) {
     let events = laravel::event::fake();
-    let fake = fake();
+    let fake = FakeWorkos::current().await;
 
     // A guest on an `Authenticate` route goes to our login page.
     let guest = app.get("/dashboard").await;
@@ -281,7 +261,12 @@ async fn a_wrong_or_missing_state_is_a_403(app: Application) {
     app.get(format!("/workos/callback?code=user_01&state={state}"))
         .await
         .assert_status(403);
-    assert_eq!(fake().count(Method::POST, AUTHENTICATE), 0);
+    assert_eq!(
+        FakeWorkos::current()
+            .await
+            .count(Method::POST, AUTHENTICATE),
+        0
+    );
 }
 
 #[laravel::test(app = create)]
@@ -314,7 +299,6 @@ async fn a_callback_error_from_authkit_is_a_400(app: Application) {
 
 fn create_without_users() -> Application {
     let fake = FakeWorkos::new(CLIENT);
-    FAKE.with(|slot| *slot.borrow_mut() = Some(fake.clone()));
     let builder = Application::configure()
         .replace_env(env(&[]))
         .with_workos::<MemoryStore>();
@@ -326,7 +310,9 @@ async fn a_code_workos_rejects_is_a_400(app: Application) {
     // FakeWorkos without users answers the code exchange with `400 invalid_grant`.
     let callback = sign_in(&app, None, "bad_code").await;
     callback.assert_status(400).assert_guest();
-    fake().assert_called(Method::POST, AUTHENTICATE);
+    FakeWorkos::current()
+        .await
+        .assert_called(Method::POST, AUTHENTICATE);
 }
 
 fn create_with_prefix() -> Application {
@@ -385,6 +371,39 @@ fn create_with_own_login_page() -> Application {
             );
         })
         .create()
+}
+
+/// A starter app: its own login page is marked before `with_workos` runs (as
+/// `#[laravel::auth::page(login)]` is), and `WORKOS_MARK_LOGIN_PAGE` keeps its default.
+fn create_with_starter_login_page() -> Application {
+    let fake = FakeWorkos::new(CLIENT).user(profile("user_01", "taylor@example.com"));
+    let builder = Application::configure()
+        .replace_env(env(&[]))
+        .with_auth(|auth, _| {
+            auth.__page(
+                laravel::auth::__PageKind::Login,
+                own_login,
+                concat!(file!(), ":", line!()),
+            );
+        })
+        .with_workos::<MemoryStore>()
+        .with_routing(|routing, _| {
+            routing.web(|r| {
+                r.get("/login", own_login);
+                r.get("/dashboard", dashboard).middleware(Authenticate);
+            });
+        });
+    TestWorkos::install(builder, &fake).create()
+}
+
+#[laravel::test(app = create_with_starter_login_page)]
+async fn an_app_login_page_marked_first_wins_without_any_setting(app: Application) {
+    app.get("/dashboard").await.assert_redirect_to("/login");
+    let signed_in = testing::sign_in(&app, "user_01").await;
+    app.get("/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok();
 }
 
 #[laravel::test(app = create_with_own_login_page)]

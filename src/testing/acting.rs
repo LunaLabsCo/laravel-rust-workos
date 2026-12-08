@@ -38,15 +38,19 @@ impl<U: Authenticatable> MemberBuilder<U> {
         self
     }
 
-    /// Sets the role.
+    /// Sets the role, and lists it in `roles` too, like [`TokenBuilder::role`](super::TokenBuilder::role).
     pub fn role(mut self, role: impl Into<String>) -> Self {
-        self.claims.role = Some(role.into());
+        super::mint::set_role(&mut self.claims, role.into());
         self
     }
 
-    /// Sets the roles.
+    /// Sets the roles, and the role to the first one if no role is set, like
+    /// [`TokenBuilder::roles`](super::TokenBuilder::roles).
     pub fn roles<I: IntoIterator<Item = S>, S: Into<String>>(mut self, roles: I) -> Self {
-        self.claims.roles = roles.into_iter().map(Into::into).collect();
+        super::mint::set_roles(
+            &mut self.claims,
+            roles.into_iter().map(Into::into).collect(),
+        );
         self
     }
 

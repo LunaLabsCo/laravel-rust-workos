@@ -3,7 +3,6 @@
 //! `Member<U>`. Driven against `FakeWorkos`.
 #![cfg(all(feature = "testing", feature = "session-laravel"))]
 
-use std::cell::RefCell;
 use std::future::IntoFuture;
 use std::time::Duration;
 
@@ -25,15 +24,6 @@ use laravel_workos::{Member, Reason, WithWorkos, WorkosUser};
 use serde_json::Value;
 
 const CLIENT: &str = "client_test";
-
-thread_local! {
-    static FAKE: RefCell<Option<FakeWorkos>> = const { RefCell::new(None) };
-}
-
-fn fake() -> FakeWorkos {
-    FAKE.with(|fake| fake.borrow().clone())
-        .expect("the app factory installs a FakeWorkos")
-}
 
 /// `name` for a member, `guest` otherwise, on a public page.
 async fn home(member: Option<Member<WorkosUser>>) -> String {
@@ -69,7 +59,6 @@ async fn ability(request: Request) -> laravel::Result<&'static str> {
 }
 
 fn builder(fake: FakeWorkos) -> ApplicationBuilder {
-    FAKE.with(|slot| *slot.borrow_mut() = Some(fake.clone()));
     let mut env = Env::default();
     env.set(
         [
@@ -113,18 +102,7 @@ fn create_slow_refresh() -> Application {
 
 /// Signs `user_01` in through login + callback; returns the callback response, for its cookies.
 async fn signed_in(app: &Application) -> TestResponse {
-    let login = app.get("/workos/login").await;
-    let location = login.header("location").expect("a redirect to AuthKit");
-    let state = url::Url::parse(location)
-        .expect("url")
-        .query_pairs()
-        .find(|(key, _)| key == "state")
-        .map(|(_, value)| value.into_owned())
-        .expect("state");
-    let callback = app
-        .get(format!("/workos/callback?code=user_01&state={state}"))
-        .with_cookies_from(&login)
-        .await;
+    let callback = laravel_workos::testing::sign_in(app, "user_01").await;
     callback.assert_authenticated();
     callback
 }
@@ -179,13 +157,13 @@ async fn a_valid_session_gets_its_member(app: Application) {
         .await
         .assert_ok()
         .assert_see("me taylor@example.com");
-    assert_eq!(refreshes(&fake()), 0);
+    assert_eq!(refreshes(&FakeWorkos::current().await), 0);
 }
 
 #[laravel::test(app = create)]
 async fn the_member_carries_the_tokens_claims(app: Application) {
     let session = signed_in(&app).await;
-    let tokens = fake().issue(
+    let tokens = FakeWorkos::current().await.issue(
         TokenBuilder::new("user_01")
             .session("session_claims")
             .org("org_01")
@@ -201,7 +179,10 @@ async fn the_member_carries_the_tokens_claims(app: Application) {
 async fn guests_and_requests_without_tokens_pass_through(app: Application) {
     app.get("/").await.assert_ok().assert_see("guest");
     app.get("/me").await.assert_redirect_to("/workos/login");
-    assert!(fake().requests().is_empty(), "no WorkOS call for a guest");
+    assert!(
+        FakeWorkos::current().await.requests().is_empty(),
+        "no WorkOS call for a guest"
+    );
 }
 
 // ------------------------------------------------------------------ refresh
@@ -210,14 +191,16 @@ async fn guests_and_requests_without_tokens_pass_through(app: Application) {
 async fn an_expired_token_is_refreshed_and_written_back(app: Application) {
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
-    let expired = fake().issue(TokenBuilder::new("user_01").org("org_01").expired());
+    let expired = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").org("org_01").expired());
 
     let response = with_tokens(app.get("/"), &session, &expired).await;
 
     response
         .assert_ok()
         .assert_see("member taylor@example.com org=org_01");
-    assert_eq!(refreshes(&fake()), 1);
+    assert_eq!(refreshes(&FakeWorkos::current().await), 1);
     let old = expired.refresh_token.expose().to_owned();
     response.assert_session_where::<Value>(SESSION_KEY, |stored| {
         stored["refresh_token"]
@@ -234,14 +217,16 @@ async fn an_expired_token_is_refreshed_and_written_back(app: Application) {
         .with_cookies_from(&response)
         .await
         .assert_ok();
-    assert_eq!(refreshes(&fake()), 1);
+    assert_eq!(refreshes(&FakeWorkos::current().await), 1);
 }
 
 #[laravel::test(app = create)]
 async fn an_invalid_token_gets_one_refresh_like_php(app: Application) {
     // A signature the JWKS can't check (PHP's `decodeAccessToken` fails) → refresh, which works.
     let session = signed_in(&app).await;
-    let issued = fake().issue(TokenBuilder::new("user_01"));
+    let issued = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01"));
     let unknown_key = TokenSet::new(
         TokenBuilder::new("user_01").kid("rotated-away").build(),
         issued.refresh_token.expose(),
@@ -250,7 +235,7 @@ async fn an_invalid_token_gets_one_refresh_like_php(app: Application) {
     let response = with_tokens(app.get("/me"), &session, &unknown_key).await;
 
     response.assert_ok().assert_see("me taylor@example.com");
-    assert_eq!(refreshes(&fake()), 1);
+    assert_eq!(refreshes(&FakeWorkos::current().await), 1);
     response.assert_authenticated();
 }
 
@@ -258,12 +243,18 @@ async fn an_invalid_token_gets_one_refresh_like_php(app: Application) {
 async fn ten_concurrent_requests_share_one_refresh(app: Application) {
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
-    let expired = fake().issue(TokenBuilder::new("user_01").expired());
+    let expired = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").expired());
 
     let requests = (0..10).map(|_| with_tokens(app.get("/me"), &session, &expired).into_future());
     let responses = futures_util::future::join_all(requests).await;
 
-    assert_eq!(refreshes(&fake()), 1, "exactly one WorkOS refresh call");
+    assert_eq!(
+        refreshes(&FakeWorkos::current().await),
+        1,
+        "exactly one WorkOS refresh call"
+    );
     let mut written = Vec::new();
     for response in &responses {
         response.assert_ok().assert_see("me taylor@example.com");
@@ -284,13 +275,15 @@ async fn ten_concurrent_requests_share_one_refresh(app: Application) {
 async fn a_dropped_request_does_not_cancel_its_refresh(app: Application) {
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
-    let expired = fake().issue(TokenBuilder::new("user_01").expired());
+    let expired = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").expired());
 
     let mut first = Box::pin(with_tokens(app.get("/me"), &session, &expired).into_future());
     tokio::select! {
         _ = &mut first => panic!("the first request finished before WorkOS answered"),
         () = async {
-            while refreshes(&fake()) == 0 {
+            while refreshes(&FakeWorkos::current().await) == 0 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         } => {}
@@ -302,7 +295,11 @@ async fn a_dropped_request_does_not_cancel_its_refresh(app: Application) {
     second.assert_session_where::<Value>(SESSION_KEY, |stored| {
         stored["refresh_token"].as_str() != Some(expired.refresh_token.expose())
     });
-    assert_eq!(refreshes(&fake()), 1, "exactly one WorkOS refresh call");
+    assert_eq!(
+        refreshes(&FakeWorkos::current().await),
+        1,
+        "exactly one WorkOS refresh call"
+    );
     assert_eq!(events.dispatched::<SessionRefreshed>().len(), 1);
 }
 
@@ -312,8 +309,12 @@ async fn a_dropped_request_does_not_cancel_its_refresh(app: Application) {
 async fn an_invalid_token_whose_refresh_fails_logs_out_and_redirects_home(app: Application) {
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
-    let unknown_key = fake().issue(TokenBuilder::new("user_01").kid("rotated-away"));
-    fake().next_refresh(Outcome::InvalidGrant);
+    let unknown_key = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").kid("rotated-away"));
+    FakeWorkos::current()
+        .await
+        .next_refresh(Outcome::InvalidGrant);
 
     let response = with_tokens(app.get("/me"), &session, &unknown_key).await;
 
@@ -330,8 +331,12 @@ async fn an_invalid_token_whose_refresh_fails_logs_out_and_redirects_home(app: A
 async fn a_revoked_refresh_token_logs_out(app: Application) {
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
-    let expired = fake().issue(TokenBuilder::new("user_01").expired());
-    fake().next_refresh(Outcome::InvalidGrant);
+    let expired = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").expired());
+    FakeWorkos::current()
+        .await
+        .next_refresh(Outcome::InvalidGrant);
 
     let response = with_tokens(app.get("/"), &session, &expired).await;
 
@@ -348,8 +353,12 @@ async fn a_workos_outage_during_refresh_logs_out_too(app: Application) {
     // Q15 follows PHP: no "503 and keep the session" branch.
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
-    let expired = fake().issue(TokenBuilder::new("user_01").expired());
-    fake().next_refresh(Outcome::ServerError);
+    let expired = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").expired());
+    FakeWorkos::current()
+        .await
+        .next_refresh(Outcome::ServerError);
 
     let response = with_tokens(app.get("/"), &session, &expired).await;
 
@@ -364,8 +373,12 @@ async fn a_workos_outage_during_refresh_logs_out_too(app: Application) {
 #[laravel::test(app = create)]
 async fn a_json_request_gets_401_instead_of_a_redirect(app: Application) {
     let session = signed_in(&app).await;
-    let expired = fake().issue(TokenBuilder::new("user_01").expired());
-    fake().next_refresh(Outcome::InvalidGrant);
+    let expired = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").expired());
+    FakeWorkos::current()
+        .await
+        .next_refresh(Outcome::InvalidGrant);
 
     let response = with_tokens(app.get("/me"), &session, &expired)
         .header("accept", "application/json")
@@ -379,7 +392,9 @@ async fn a_json_request_gets_401_instead_of_a_redirect(app: Application) {
 async fn an_impersonator_mismatch_logs_out_without_a_refresh(app: Application) {
     let events = laravel::event::fake();
     let session = signed_in(&app).await;
-    let mut tokens = fake().issue(TokenBuilder::new("user_01"));
+    let mut tokens = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01"));
     tokens.impersonator = Some(AuthenticateResponseImpersonator {
         email: "someone-else@example.com".into(),
         reason: None,
@@ -389,7 +404,11 @@ async fn an_impersonator_mismatch_logs_out_without_a_refresh(app: Application) {
 
     response.assert_redirect_to("/");
     assert_logged_out(&app, &response).await;
-    assert_eq!(refreshes(&fake()), 0, "a refresh can't fix a mismatch");
+    assert_eq!(
+        refreshes(&FakeWorkos::current().await),
+        0,
+        "a refresh can't fix a mismatch"
+    );
     assert_eq!(
         events.dispatched::<SessionInvalidated>()[0].reason,
         Reason::InvalidJwt
@@ -399,18 +418,22 @@ async fn an_impersonator_mismatch_logs_out_without_a_refresh(app: Application) {
 #[laravel::test(app = create)]
 async fn an_agent_or_widget_token_logs_out_without_a_refresh(app: Application) {
     let session = signed_in(&app).await;
-    let agent = fake().issue(TokenBuilder::new("user_01").claim("sub_type", "agent"));
+    let agent = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").claim("sub_type", "agent"));
     with_tokens(app.get("/"), &session, &agent)
         .await
         .assert_redirect_to("/");
 
     let session = signed_in(&app).await;
-    let widget = fake().issue(TokenBuilder::new("user_01").claim("sub_profile", "widget"));
+    let widget = FakeWorkos::current()
+        .await
+        .issue(TokenBuilder::new("user_01").claim("sub_profile", "widget"));
     let response = with_tokens(app.get("/"), &session, &widget).await;
     response.assert_redirect_to("/");
     assert_logged_out(&app, &response).await;
 
-    assert_eq!(refreshes(&fake()), 0);
+    assert_eq!(refreshes(&FakeWorkos::current().await), 0);
 }
 
 #[laravel::test(app = create)]
@@ -425,7 +448,7 @@ async fn a_broken_session_does_not_block_a_new_login(app: Application) {
             .header("location")
             .is_some_and(|to| to.starts_with("https://api.workos.com/user_management/authorize"))
     );
-    assert_eq!(refreshes(&fake()), 0);
+    assert_eq!(refreshes(&FakeWorkos::current().await), 0);
 }
 
 // ------------------------------------------------------------------ presets and guests
@@ -440,7 +463,10 @@ async fn plain_acting_as_member_passes_authenticate(app: Application) {
         .await
         .assert_ok()
         .assert_see("me preset@example.com sid=session_test org=org_01");
-    assert!(fake().requests().is_empty(), "a preset skips verification");
+    assert!(
+        FakeWorkos::current().await.requests().is_empty(),
+        "a preset skips verification"
+    );
 }
 
 #[laravel::test(app = create)]

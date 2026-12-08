@@ -3,7 +3,7 @@
 //!
 //! | Method | Path (default prefix) | Handler |
 //! | --- | --- | --- |
-//! | GET | `/workos/login` | [`login`], marked as the login page unless `WORKOS_MARK_LOGIN_PAGE=false` |
+//! | GET | `/workos/login` | [`login`]; `with_workos` marks it as the login page (see [`RoutesConfig::mark_login_page`](crate::config::RoutesConfig::mark_login_page)) |
 //! | GET | `/workos/callback` | [`callback`] |
 //! | POST | `/workos/logout` | [`logout`] |
 //!

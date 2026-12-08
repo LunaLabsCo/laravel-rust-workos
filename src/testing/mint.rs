@@ -54,15 +54,20 @@ impl TokenBuilder {
         self
     }
 
-    /// Sets the role.
+    /// Sets the role (the `role` claim), and lists it in `roles` too, so `Member::role()`,
+    /// `roles()` and `has_role()` agree. WorkOS documents only the `role` claim; with multiple
+    /// roles a token may also carry `roles`.
     pub fn role(mut self, role: impl Into<String>) -> Self {
-        self.claims.role = Some(role.into());
+        set_role(&mut self.claims, role.into());
         self
     }
 
-    /// Sets the roles.
+    /// Sets the roles (the `roles` claim), and `role` to the first one if no role is set.
     pub fn roles<I: IntoIterator<Item = S>, S: Into<String>>(mut self, roles: I) -> Self {
-        self.claims.roles = roles.into_iter().map(Into::into).collect();
+        set_roles(
+            &mut self.claims,
+            roles.into_iter().map(Into::into).collect(),
+        );
         self
     }
 
@@ -139,5 +144,60 @@ impl TokenBuilder {
         payload.insert("iss".to_owned(), ISSUER.into());
         payload.extend(self.extra.clone());
         payload
+    }
+}
+
+/// Sets `role`, and adds it to `roles` when it isn't there, so `Member::role()`, `roles()` and
+/// `has_role()` agree, as in a WorkOS token whose JWT template carries both claims.
+///
+/// WorkOS documents only the singular `role` claim (the selected organization membership's role);
+/// `roles` (every role, with multiple roles enabled) is undocumented, so the builders keep the
+/// two consistent rather than guess which one a token omits.
+pub(crate) fn set_role(claims: &mut Claims, role: String) {
+    if !claims.roles.contains(&role) {
+        claims.roles.insert(0, role.clone());
+    }
+    claims.role = Some(role);
+}
+
+/// Sets `roles`, and `role` to the first of them when no role is set (see [`set_role`]).
+pub(crate) fn set_roles(claims: &mut Claims, roles: Vec<String>) {
+    if claims.role.is_none() {
+        claims.role = roles.first().cloned();
+    }
+    if let Some(role) = &claims.role
+        && !roles.contains(role)
+    {
+        claims.roles = std::iter::once(role.clone()).chain(roles).collect();
+        return;
+    }
+    claims.roles = roles;
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    #[test]
+    fn role_and_roles_stay_consistent() {
+        let claims = TokenBuilder::new("user_01").role("admin");
+        assert_eq!(claims.claims().role.as_deref(), Some("admin"));
+        assert_eq!(claims.claims().roles, ["admin"]);
+
+        let claims = TokenBuilder::new("user_01").roles(["billing", "support"]);
+        assert_eq!(claims.claims().role.as_deref(), Some("billing"));
+        assert_eq!(claims.claims().roles, ["billing", "support"]);
+
+        let claims = TokenBuilder::new("user_01")
+            .role("admin")
+            .roles(["billing"]);
+        assert_eq!(claims.claims().role.as_deref(), Some("admin"));
+        assert_eq!(claims.claims().roles, ["admin", "billing"]);
+
+        let claims = TokenBuilder::new("user_01")
+            .roles(["billing", "admin"])
+            .role("admin");
+        assert_eq!(claims.claims().role.as_deref(), Some("admin"));
+        assert_eq!(claims.claims().roles, ["billing", "admin"]);
     }
 }

@@ -93,6 +93,22 @@ impl FakeWorkos {
         }
     }
 
+    /// The fake that [`TestWorkos::install`](super::TestWorkos::install) put in the running app,
+    /// for a test body: `FakeWorkos::current().await.issue(..)`.
+    ///
+    /// # Panics
+    ///
+    /// Outside an application context (use `#[laravel::test]`), or in an app without
+    /// `TestWorkos::install`.
+    pub async fn current() -> Self {
+        match laravel::resolve::<Self>().await {
+            Ok(fake) => Self::clone(&fake),
+            Err(error) => panic!(
+                "`FakeWorkos::current()` needs a running app that `TestWorkos::install` set up: {error}"
+            ),
+        }
+    }
+
     /// Adds a user that `GET /user_management/users/{id}` and the code exchange return.
     #[must_use]
     pub fn user(self, profile: Profile) -> Self {
