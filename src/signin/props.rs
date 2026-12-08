@@ -98,24 +98,29 @@ impl Methods {
 ///
 /// # Errors
 ///
-/// None yet. It is fallible and `async` because the `two-factor-enrol` step creates its QR code on
-/// the first read (C6).
-#[allow(clippy::unused_async, reason = "C6 creates the TOTP enrolment here")]
+/// On the `two-factor-enrol` step, the first read enrols the user's TOTP factor at WorkOS
+/// (`create_user_auth_factor`) for the QR code, and keeps it in the pending sign-in, so later reads
+/// show the same one. A WorkOS failure there is the crate's server status (`502` for an outage).
 pub async fn props(request: &Request, pending: Option<&PendingSignIn>) -> laravel::Result<Props> {
     let config = crate::routes::config();
-    let auth_methods = request
-        .extension::<Session>()
-        .and_then(|session| session.get::<AuthMethods>(AUTH_METHODS_FLASH));
+    let session = request.extension::<Session>();
+    let auth_methods = session.and_then(|session| session.get::<AuthMethods>(AUTH_METHODS_FLASH));
     let state = pending.map(PendingSignIn::state);
+    let totp = match (state, session) {
+        (Some(state), _) if state.step != Step::TwoFactorEnrol => None,
+        (Some(state), _) if state.enrolment.is_some() => state.enrolment.clone(),
+        (Some(state), Some(session)) => {
+            super::two_factor::enrolment_on_read(session, state).await?
+        }
+        _ => None,
+    };
     Ok(Props {
         step: state.map(|s| s.step),
         email: state.map(|s| s.email.clone()),
         expires_at: state.map(super::pending::PendingState::expires_at),
         factors: state.map(|s| s.factors.clone()).unwrap_or_default(),
         organizations: state.map(|s| s.organizations.clone()).unwrap_or_default(),
-        totp: state
-            .filter(|s| s.step == Step::TwoFactorEnrol)
-            .and_then(|s| s.enrolment.clone()),
+        totp,
         methods: Methods::from_config(&config),
         auth_methods,
     })

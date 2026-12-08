@@ -21,13 +21,14 @@
 //! | [`verify_email`] (C3) | `POST {prefix}/email/verify` |
 //! | [`send_magic_code`], [`magic_code`] (C3) | `POST {prefix}/magic-code`, `/magic-code/verify` |
 //! | [`select_organization`] (C7) | `POST {prefix}/organization` |
+//! | [`two_factor`] (C6) | `POST {prefix}/two-factor-challenge` |
 //!
 //! `sso_required` and `organization_authentication_methods_required` come back as
 //! [`SignInError::SsoRequired`] and [`SignInError::AuthMethodsRequired`]; the routes follow them
 //! (an SSO login, or the login page with the allowed methods).
 //!
 //! `DELETE {prefix}/pending` forgets a pending sign-in ("use another account"). The other routes
-//! (`/register`, TOTP, …) come in the next units.
+//! (`/register`, Radar, …) come in the next units.
 
 // The crate-internal halves (classify, the pending store) are for the routes of C2–C8.
 #![allow(dead_code, reason = "the sign-in routes (C2–C8) call these")]
@@ -43,6 +44,7 @@ mod password;
 mod pending;
 mod props;
 mod reset;
+mod two_factor;
 
 pub use self::codes::{CodeSignIn, MagicCodeRequest, magic_code, send_magic_code, verify_email};
 pub use self::continuation::{Factor, Organization, Step};
@@ -54,6 +56,7 @@ pub use self::password::{PasswordSignIn, password};
 pub use self::pending::{PENDING_KEY, PENDING_TTL, PendingSignIn, TotpEnrolment};
 pub use self::props::{AUTH_METHODS_FLASH, Methods, Props, props};
 pub use self::reset::{reset_password, send_reset_link};
+pub use self::two_factor::{TwoFactorSignIn, two_factor};
 
 #[allow(
     unused_imports,

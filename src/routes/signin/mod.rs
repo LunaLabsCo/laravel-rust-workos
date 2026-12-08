@@ -13,6 +13,7 @@
 //! | POST | `/workos/forgot-password` | [`send_reset_link`] (`WORKOS_SIGNIN_PASSWORD`, default on) | C5 |
 //! | POST | `/workos/reset-password` | [`reset_password`] (`WORKOS_SIGNIN_PASSWORD`, default on; not guest-only) | C5 |
 //! | POST | `/workos/organization` | [`select_organization`] | C7 |
+//! | POST | `/workos/two-factor-challenge` | [`two_factor_challenge`] | C6 |
 //!
 //! Every route sits in the `web` group (session, CSRF) behind `RedirectIfAuthenticated` (except
 //! `/reset-password`, as a reset link may be opened signed in, and `DELETE /pending`, which only
@@ -46,6 +47,7 @@ mod organization;
 mod password;
 mod pending;
 mod reset;
+mod two_factor;
 mod verify;
 
 pub(super) use self::callback::answer as callback_answer;
@@ -54,6 +56,7 @@ pub use self::organization::select_organization;
 pub use self::password::password_login;
 pub use self::pending::forget_pending;
 pub use self::reset::{reset_password, send_reset_link};
+pub use self::two_factor::two_factor_challenge;
 pub use self::verify::{resend_verification, verify_email};
 
 /// Registers the sign-in routes that are on, under [`WorkosConfig::signin_prefix`]. The caller
@@ -74,6 +77,7 @@ pub(super) fn register(router: &mut laravel::routing::Router, config: &WorkosCon
             router.post("/email/verify", verify_email);
             router.post("/email/verification-notification", resend_verification);
             router.post("/organization", select_organization);
+            router.post("/two-factor-challenge", two_factor_challenge);
             if magic_code {
                 router.post("/magic-code", send_magic_code);
                 router.post("/magic-code/verify", verify_magic_code);
