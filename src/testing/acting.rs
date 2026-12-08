@@ -20,7 +20,10 @@ pub struct MemberBuilder<U> {
 impl<U: Authenticatable> MemberBuilder<U> {
     /// A member with `user`, WorkOS ID `user_test`, session `session_test`, no organization.
     pub fn new(user: U) -> Self {
-        todo!("U2")
+        Self {
+            user,
+            claims: Claims::new("user_test", "session_test", super::mint::now() + 300),
+        }
     }
 
     /// Sets the WorkOS user ID.
@@ -91,7 +94,12 @@ impl ActingAsMember for TestRequest {
 /// The session values that hold `tokens`, for `.with_session(session_with_tokens(&tokens))`, so a
 /// test exercises the full session middleware.
 pub fn session_with_tokens(tokens: &TokenSet) -> serde_json::Value {
-    todo!("U2: {{ SESSION_KEY: tokens }}")
+    let mut session = serde_json::Map::new();
+    session.insert(
+        crate::session::SESSION_KEY.to_owned(),
+        serde_json::to_value(tokens).expect("a token set serializes"),
+    );
+    serde_json::Value::Object(session)
 }
 
 /// A sealed `wos-session` cookie value for `member` (v0.3).

@@ -1,6 +1,22 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use jsonwebtoken::{Algorithm, Header};
+use serde_json::{Map, Value};
 
 use crate::claims::Claims;
+
+/// The issuer the minted tokens carry, like WorkOS's.
+const ISSUER: &str = "https://api.workos.com";
+
+/// The default lifetime of a minted token, like WorkOS's access tokens.
+const DEFAULT_TTL: i64 = 300;
+
+/// Seconds since the Unix epoch.
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
 
 /// Mints RS256 access tokens, signed with [`keys`](super::keys), that pass every SDK check: a
 /// `kid`, `exp`, `sub`, a non-empty `sid`, `auth_time`, and no `sub_type`.
@@ -18,7 +34,10 @@ pub struct TokenBuilder {
 impl TokenBuilder {
     /// A token for WorkOS user `sub`, session `session_test`, expiring in 5 minutes.
     pub fn new(sub: impl Into<String>) -> Self {
-        todo!("U2")
+        Self {
+            claims: Claims::new(sub, "session_test", now() + DEFAULT_TTL),
+            extra: Map::new(),
+        }
     }
 
     /// Sets the session ID.
@@ -64,13 +83,16 @@ impl TokenBuilder {
     }
 
     /// Expires in `ttl` from now.
-    pub fn expires_in(self, ttl: Duration) -> Self {
-        todo!("U2")
+    pub fn expires_in(mut self, ttl: Duration) -> Self {
+        let ttl = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
+        self.claims.exp = now().saturating_add(ttl);
+        self
     }
 
     /// Already expired (the SDK has no clock hook, so this mints a past `exp`).
-    pub fn expired(self) -> Self {
-        todo!("U2")
+    pub fn expired(mut self) -> Self {
+        self.claims.exp = now() - 60;
+        self
     }
 
     /// Adds or overrides any claim, such as `sub_type` to test rejection.
@@ -85,7 +107,28 @@ impl TokenBuilder {
     }
 
     /// Signs the token.
+    ///
+    /// The payload is the claims plus `iat`, `auth_time` and `iss`, then every [`claim`](Self::claim)
+    /// override. Unset optional claims are left out rather than written as `null` (the SDK reads
+    /// `org_id` and `role` as plain strings, so a `null` would fail verification).
     pub fn build(self) -> String {
-        todo!("U2: jsonwebtoken RS256 with kid = keys::KID")
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(super::keys::KID.to_owned());
+        jsonwebtoken::encode(&header, &self.payload(), super::keys::encoding_key())
+            .expect("signing with the test key succeeds")
+    }
+
+    /// The JSON payload [`build`](Self::build) signs.
+    pub(crate) fn payload(&self) -> Map<String, Value> {
+        let Ok(Value::Object(mut payload)) = serde_json::to_value(&self.claims) else {
+            unreachable!("claims serialize to a JSON object");
+        };
+        payload.retain(|_, value| !value.is_null());
+        let issued = now();
+        payload.insert("iat".to_owned(), issued.into());
+        payload.insert("auth_time".to_owned(), issued.into());
+        payload.insert("iss".to_owned(), ISSUER.into());
+        payload.extend(self.extra.clone());
+        payload
     }
 }

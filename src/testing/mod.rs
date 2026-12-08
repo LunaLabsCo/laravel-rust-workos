@@ -4,13 +4,16 @@
 //! ```ignore
 //! use laravel_workos::testing::{FakeWorkos, MemberBuilder, TestWorkos};
 //!
-//! let fake = FakeWorkos::new("client_test");
+//! let fake = FakeWorkos::new("client_test").user(profile("user_01", "taylor@example.com"));
 //! let app = TestWorkos::install(Application::configure().with_workos::<MemoryStore>(), &fake).create();
 //! let member = MemberBuilder::new(user).org("org_1").role("admin").build();
 //! app.get("/projects").acting_as(&member).await.assert_ok();
 //! ```
 
 use laravel::foundation::ApplicationBuilder;
+
+use crate::config::WorkosConfig;
+use crate::store::Profile;
 
 mod acting;
 mod fake;
@@ -28,10 +31,41 @@ pub use self::mint::TokenBuilder;
 pub struct TestWorkos;
 
 impl TestWorkos {
-    /// Adds a provider, after ours, that rebinds the `Workos` singleton to `fake` (later
-    /// registrations replace earlier ones).
+    /// Rebinds the `Workos` singleton to one over `fake` ([`FakeWorkos::workos`]: the app's
+    /// `workos` config, the fake's client ID).
+    ///
+    /// It registers in an app `with_services` callback, which runs after every provider's
+    /// `register` hook, so it replaces our provider's binding whether it is called before or after
+    /// `with_workos`. Services built from `Workos` (the verifier, the refresher, `WorkosApiStore`)
+    /// resolve it lazily and see the fake.
     pub fn install(builder: ApplicationBuilder, fake: &FakeWorkos) -> ApplicationBuilder {
-        todo!("U2")
+        let fake = fake.clone();
+        builder.with_services(move |app| {
+            let config = app
+                .config()
+                .get::<WorkosConfig>()
+                .cloned()
+                .unwrap_or_default();
+            let workos = fake
+                .workos(&config)
+                .expect("the fake fills in every credential");
+            app.instance(workos);
+        })
+    }
+}
+
+/// A [`Profile`] for tests: verified email, no names or avatar, a fixed `updated_at`.
+///
+/// `Profile` is `#[non_exhaustive]`; set more fields on the returned value.
+pub fn profile(workos_id: impl Into<String>, email: impl Into<String>) -> Profile {
+    Profile {
+        workos_id: workos_id.into(),
+        email: email.into(),
+        email_verified: true,
+        first_name: None,
+        last_name: None,
+        avatar_url: None,
+        updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
     }
 }
 
