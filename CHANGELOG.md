@@ -33,6 +33,8 @@ All notable changes to this crate are documented here. The format follows [Keep 
 
 - **After login the user no longer lands on a request they never saw**, such as `/.well-known/appspecific/com.chrome.devtools.json` (Chrome DevTools fetches it in the background, and an app's fallback route makes the session record it as the previous URL). The callback now returns to the page a guest tried to visit before `Authenticate` sent them to log in (Laravel's `url.intended`, forgotten once used), else to the previous URL, and skips `/.well-known/`, `/login` and paths with an asset or data extension (`.json`, `.js`, `.css`, `.map`, `.ico`, `.png`, `.svg` and the like), landing on `WORKOS_HOME` instead.
 
+- **After login the user lands on the app's page under our route prefix that they tried to visit**, such as `/workos/admin`. The callback treated every path under `WORKOS_PREFIX` as one of our routes and dropped it, so it landed on `WORKOS_HOME`. Only our `login`, `callback` and `logout` paths are skipped now.
+
 - `tests/db_store.rs`'s `another_store_does_not_get_the_users_migration` used sqlite whatever `DB_URL` said, which failed the Postgres and MySQL CI rows.
 
 ### Documented

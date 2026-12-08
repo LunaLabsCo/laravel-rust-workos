@@ -116,7 +116,8 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
   over the previous URL at a later, voluntary login; accepted. The key is a crate-private constant upstream, so we
   name it (FW-16).
 - **Then the previous URL, filtered** (`landing_page`, `src/routes/login.rs`): same origin, not the root, not our
-  routes, not `/login`, not under `/.well-known/`, and not a last path segment with an asset or data extension
+  routes (exactly `{prefix}/login`, `/callback` and `/logout`: an app's own pages under our prefix, such as ludus's
+  `/workos/admin`, are real landing pages), not `/login`, not under `/.well-known/`, and not a last path segment with an asset or data extension
   (`NOT_A_PAGE`: `json`, `js`, `css`, `map`, `ico`, images, fonts, `txt`, `xml`, `webmanifest`). A dot elsewhere in the
   path (`/users/jane.doe`) is fine. The intended URL goes through the same filter.
 - **`/login` is a convention, not a lookup**: the framework's marked login page (`Pages::login`) is `pub(crate)`, so

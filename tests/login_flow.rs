@@ -3,15 +3,15 @@
 
 use http::Method;
 use laravel::Application;
-use laravel::auth::{Auth, Authenticate};
+use laravel::auth::{Auth, Authenticate, RedirectIfAuthenticated};
 use laravel::config::Env;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::{MakesHttpRequests, TestResponse};
-use laravel_workos::WithWorkos;
 use laravel_workos::events::{SignedIn, UserRegistered};
 use laravel_workos::session::{LOGIN_STATE_KEY, SESSION_KEY, TokenSet};
 use laravel_workos::store::{MemoryStore, WorkosUser};
 use laravel_workos::testing::{self, FakeWorkos, TestWorkos, profile};
+use laravel_workos::{Member, WithWorkos};
 
 const CLIENT: &str = "client_test";
 const AUTHORIZE: &str = "https://api.workos.com/user_management/authorize";
@@ -461,4 +461,76 @@ async fn mark_login_page_false_lets_the_app_mark_its_own(app: Application) {
         .assert_see("the app's own login page");
     // Our routes still work; only the mark moved.
     app.get("/workos/login").await.assert_status(302);
+}
+
+/// Like ludus's `/workos/admin`: a page behind `Authenticate` that takes the member.
+async fn admin(member: Member<WorkosUser>) -> String {
+    format!("admin for {}", member.email)
+}
+
+/// Like ludus: the app's own login page at `/login` (behind `RedirectIfAuthenticated`, marked
+/// before `with_workos` runs), and the app's own pages under our `/workos` prefix: one behind
+/// `Authenticate`, one guarded only by the `Member` extractor.
+fn create_like_ludus() -> Application {
+    let fake = FakeWorkos::new(CLIENT).user(profile("user_01", "taylor@example.com"));
+    let builder = Application::configure()
+        .replace_env(env(&[]))
+        .with_auth(|auth, _| {
+            auth.__page(
+                laravel::auth::__PageKind::Login,
+                own_login,
+                concat!(file!(), ":", line!()),
+            );
+        })
+        .with_workos::<MemoryStore>()
+        .with_routing(|routing, _| {
+            routing.web(|r| {
+                r.get("/", home);
+                r.middleware(RedirectIfAuthenticated).group(|r| {
+                    r.get("/login", own_login);
+                });
+                r.middleware(Authenticate).group(|r| {
+                    r.get("/workos/admin", admin);
+                });
+                r.get("/workos/me", admin);
+                r.fallback(not_found);
+            });
+        });
+    TestWorkos::install(builder, &fake).create()
+}
+
+#[laravel::test(app = create_like_ludus)]
+async fn a_guest_comes_back_to_an_app_page_under_our_prefix(app: Application) {
+    // A guest on the app's `/workos/admin` goes to the app's own login page.
+    let guest = app.get("/workos/admin").await;
+    guest.assert_redirect_to("/login");
+    // The login page records itself as the previous URL; the intended URL stays.
+    let login_page = app.get("/login").with_cookies_from(&guest).await;
+    login_page
+        .assert_ok()
+        .assert_see("the app's own login page");
+
+    // "Sign in with WorkOS" → AuthKit → callback: back on the page the guest wanted.
+    let callback = testing::sign_in(&app, "user_01").from(&login_page).await;
+    let to = callback.header("location").expect("location");
+    assert!(to.ends_with("/workos/admin"), "{to}");
+    callback.assert_session_missing("url.intended");
+    app.get("/workos/admin")
+        .with_cookies_from(&callback)
+        .await
+        .assert_ok()
+        .assert_see("admin for taylor@example.com");
+}
+
+#[laravel::test(app = create_like_ludus)]
+async fn the_member_extractor_remembers_the_intended_page_like_authenticate(app: Application) {
+    // No `Authenticate` on this route: the extractor's guest rejection is the framework's
+    // `unauthenticated()`, so the login redirect remembers the page the same way.
+    let guest = app.get("/workos/me").await;
+    guest.assert_redirect_to("/login");
+    guest.assert_session_where::<String>("url.intended", |url| url.ends_with("/workos/me"));
+
+    let callback = testing::sign_in(&app, "user_01").from(&guest).await;
+    let to = callback.header("location").expect("location");
+    assert!(to.ends_with("/workos/me"), "{to}");
 }
