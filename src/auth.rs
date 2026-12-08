@@ -7,6 +7,7 @@
 //! call either: it keeps its guard and adds only our provider, with
 //! [`ModelStore`](crate::store::ModelStore) (`store-model`).
 
+#[cfg(feature = "session-laravel")]
 use std::panic::Location;
 
 use laravel::auth::{__PageKind, AuthConfig};
@@ -53,6 +54,7 @@ pub(crate) fn register<S: UserStore>(
 /// `AuthConfig` has no accessor for it, so this reads its `Debug` output
 /// (`AuthConfig { session: Some("app::models::User"), .. }`). That is safe only because
 /// `laravel-rust` is pinned exactly; a test pins the format (UPSTREAM FW-12).
+#[cfg(feature = "session-laravel")]
 pub(crate) fn existing_guard(auth: &AuthConfig) -> Option<String> {
     let debug = format!("{auth:?}");
     let rest = debug.split_once("session: Some(\"")?.1;
@@ -67,6 +69,7 @@ fn has_login_page(auth: &AuthConfig) -> bool {
 }
 
 /// The panic for a second session guard: what to write instead.
+#[cfg(feature = "session-laravel")]
 fn second_guard_message(existing: String, store: &str, at: &Location<'_>) -> String {
     let user = existing.rsplit("::").next().unwrap_or(&existing).to_owned();
     format!(
@@ -117,6 +120,7 @@ pub fn mark_login_page(auth: &mut AuthConfig, config: &Config) {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "session-laravel")]
     #[test]
     fn existing_guard_reads_the_guard_type_from_debug() {
         let mut auth = AuthConfig::default();
@@ -146,6 +150,7 @@ mod tests {
         assert!(has_login_page(&auth));
     }
 
+    #[cfg(feature = "session-laravel")]
     #[test]
     fn the_second_guard_message_says_what_to_write() {
         let message = second_guard_message(
