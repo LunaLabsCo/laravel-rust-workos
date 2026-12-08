@@ -70,4 +70,11 @@ pub struct LoginState {
     pub code_verifier: SecretString,
     /// The same-origin URL to return to, if the login started from a page.
     pub previous_url: Option<String>,
+    /// The WorkOS invitation the login carries (`?invitation_token=` with
+    /// `WORKOS_SIGNIN_INVITATIONS=true`), looked up when the login started, so the callback can
+    /// dispatch [`InvitationAccepted`](crate::signin::InvitationAccepted) as the custom sign-in
+    /// routes do.
+    #[cfg(feature = "signin")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) invitation: Option<crate::signin::Invitation>,
 }

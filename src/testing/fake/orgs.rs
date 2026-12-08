@@ -48,6 +48,7 @@ pub(super) struct Orgs {
     code_exchanges: VecDeque<Continue>,
     password_grants: VecDeque<Continue>,
     organization_selections: VecDeque<Continue>,
+    email_verifications: VecDeque<Continue>,
     /// Pending authentication tokens the fake issued and not yet used, to their user.
     pending: HashMap<String, String>,
     issued: u64,
@@ -93,6 +94,13 @@ impl FakeWorkos {
     pub fn next_organization_selection(&self, answer: Continue) {
         self.state().orgs.organization_selections.push_back(answer);
     }
+
+    /// Queues what the next email-verification grant with the right code answers instead of
+    /// tokens, such as [`Continue::TwoFactor`] for a user whose organization requires MFA: the
+    /// sign-in goes on from the verify-email step to the next one.
+    pub fn next_email_verification(&self, answer: Continue) {
+        self.state().orgs.email_verifications.push_back(answer);
+    }
 }
 
 /// Adds `organization` to `user`'s memberships (an accepted invitation), named after its ID.
@@ -115,6 +123,15 @@ pub(super) fn authenticate(state: &mut State, body: Option<&Value>) -> Option<(S
 /// `org_id` claim); several, `organization_selection_required`.
 pub(super) fn sign_in(state: &mut State, user: &str) -> (StatusCode, Value) {
     if let Some(answer) = state.orgs.password_grants.pop_front() {
+        return state.continuation(user, &answer);
+    }
+    memberships(state, user)
+}
+
+/// The answer once the email-verification grant has checked its code: a queued
+/// [`next_email_verification`](FakeWorkos::next_email_verification), else [`memberships`].
+pub(super) fn verified(state: &mut State, user: &str) -> (StatusCode, Value) {
+    if let Some(answer) = state.orgs.email_verifications.pop_front() {
         return state.continuation(user, &answer);
     }
     memberships(state, user)

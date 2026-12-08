@@ -88,7 +88,7 @@ pub(crate) use self::error::{Action, classify};
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"
 )]
-pub(crate) use self::outcome::{finish, finish_with, next, pend};
+pub(crate) use self::outcome::{finish, finish_with, invitation_accepted, next, pend};
 #[allow(
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"

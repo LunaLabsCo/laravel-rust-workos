@@ -476,8 +476,9 @@ fn verification_grant(state: &mut State, token: &str, code: &str) -> (StatusCode
     for user in state.users.iter_mut().filter(|u| u.workos_id == user_id) {
         user.email_verified = true;
     }
-    // A membership (one an invitation just added, say) applies as on any sign-in.
-    super::orgs::memberships(state, &user_id)
+    // A queued continuation (MFA, say), else a membership (one an invitation just added) applies
+    // as on any sign-in.
+    super::orgs::verified(state, &user_id)
 }
 
 fn invalid_pending() -> (StatusCode, Value) {

@@ -186,6 +186,8 @@ pub(crate) async fn start(
     use crate::session::{LOGIN_STATE_KEY, LoginState};
 
     let workos = laravel::resolve::<Workos>().await?;
+    #[cfg(feature = "signin")]
+    let invitation = carried_invitation(authorize.invitation_token.as_deref()).await;
     let pkce = authorization_url(config, &workos, authorize)?;
     session.put(
         LOGIN_STATE_KEY,
@@ -193,9 +195,26 @@ pub(crate) async fn start(
             state: pkce.state,
             code_verifier: pkce.code_verifier.into(),
             previous_url,
+            #[cfg(feature = "signin")]
+            invitation,
         },
     );
     Ok(pkce.url)
+}
+
+/// The pending invitation behind the login's `invitation_token`, for the callback's
+/// [`InvitationAccepted`](crate::signin::InvitationAccepted). A token that doesn't look up (unknown,
+/// no longer pending, or WorkOS failing) still goes to WorkOS, as without the lookup: AuthKit or the
+/// provider decides, and the callback dispatches nothing for it.
+#[cfg(all(feature = "session-laravel", feature = "signin"))]
+async fn carried_invitation(token: Option<&str>) -> Option<crate::signin::Invitation> {
+    match crate::signin::invitation(token?).await {
+        Ok(invitation) => Some(invitation),
+        Err(error) => {
+            tracing::warn!(%error, "the login's invitation_token didn't look up; it goes to WorkOS unchecked");
+            None
+        }
+    }
 }
 
 /// The authorization URL with PKCE, and its verifier and state.

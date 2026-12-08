@@ -12,6 +12,10 @@ use crate::session::LoginState;
 /// With the `signin` feature, a code WorkOS won't exchange until another step is done (verify the
 /// email, pick an organization, TOTP) starts that step: the pending sign-in is stored and the
 /// callback redirects to the step's page, and the step lands where this login would have.
+/// A login that carried a WorkOS invitation (`?invitation_token=`, with
+/// `WORKOS_SIGNIN_INVITATIONS=true`) dispatches
+/// [`InvitationAccepted`](crate::signin::InvitationAccepted) after `SignedIn` when the user who
+/// signed in has the invited email, here or at the end of the step.
 /// `sso_required` restarts the login through the connection WorkOS names, and
 /// `organization_authentication_methods_required` goes back to the login page with the allowed
 /// methods ([`signin::props`](crate::signin::props)).
@@ -79,6 +83,7 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
                 &session,
                 error,
                 pending.previous_url.clone(),
+                pending.invitation.clone(),
             )
             .await
             {
@@ -93,7 +98,15 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
     // A sign-in that finished here replaces any custom sign-in left half done (§4.2).
     #[cfg(feature = "signin")]
     crate::signin::forget(&session);
-    super::complete::complete_sign_in(request, &session, response).await?;
+    #[cfg(feature = "signin")]
+    let invited = (response.user.id.clone(), response.user.email.clone());
+    #[cfg_attr(not(feature = "signin"), allow(unused_variables))]
+    let user_id = super::complete::complete_sign_in(request, &session, response).await?;
+    #[cfg(feature = "signin")]
+    if let Some(invitation) = pending.invitation.clone() {
+        let (workos_id, email) = invited;
+        crate::signin::invitation_accepted(invitation, &email, workos_id, user_id).await?;
+    }
     // The login used the intended URL (if any); forget it, like `Redirect::intended`.
     session.forget(super::login::INTENDED_KEY);
 

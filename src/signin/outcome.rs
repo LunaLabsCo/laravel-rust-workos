@@ -231,6 +231,7 @@ pub(crate) async fn finish_with(
     let json = request.expects_json();
     let origin = request.origin();
     let workos_id = response.user.id.clone();
+    let email = response.user.email.clone();
     pending::forget(session);
     let user_id = crate::routes::complete::complete_sign_in(request, session, response)
         .await
@@ -239,14 +240,9 @@ pub(crate) async fn finish_with(
             None => SignInError::Framework(error),
         })?;
     if let Some(invitation) = invitation {
-        laravel::event::dispatch(InvitationAccepted {
-            invitation_id: invitation.id,
-            organization_id: invitation.organization_id,
-            workos_id,
-            user_id,
-        })
-        .await
-        .map_err(SignInError::Framework)?;
+        invitation_accepted(invitation, &email, workos_id, user_id)
+            .await
+            .map_err(SignInError::Framework)?;
     }
     // Like `Redirect::intended`, the intended URL is used up only when it is the one used.
     let redirect = return_to
@@ -257,4 +253,26 @@ pub(crate) async fn finish_with(
         })
         .unwrap_or_else(|| crate::routes::config().home);
     Ok(Done { redirect, json })
+}
+
+/// Dispatches [`InvitationAccepted`] for a sign-in that carried `invitation`, when the user who
+/// signed in (`email`) is the one invited. The custom routes checked the email before the grant;
+/// a login through AuthKit or a provider (`GET {prefix}/login?invitation_token=`) is checked here,
+/// as WorkOS accepts an invitation only for its email.
+pub(crate) async fn invitation_accepted(
+    invitation: Invitation,
+    email: &str,
+    workos_id: String,
+    user_id: serde_json::Value,
+) -> laravel::Result<()> {
+    if !invitation.email.trim().eq_ignore_ascii_case(email.trim()) {
+        return Ok(());
+    }
+    laravel::event::dispatch(InvitationAccepted {
+        invitation_id: invitation.id,
+        organization_id: invitation.organization_id,
+        workos_id,
+        user_id,
+    })
+    .await
 }
