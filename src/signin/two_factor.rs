@@ -11,6 +11,9 @@
 //!   posted. A TOTP challenge shows nothing, so reading the page creates nothing.
 //!
 //! So reloading the page or posting a wrong code never creates a second factor or challenge.
+//! The one exception is time: a challenge lasts 10 minutes and the pending sign-in 15, so a code
+//! posted after its challenge expired (`one_time_code_expired`) gets one new challenge on the
+//! same factor, which the sign-in then keeps (live run, `docs/research/live-signin.md`).
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
@@ -41,7 +44,8 @@ use crate::error::Error;
 ///   [`SignInError::PendingExpired`].
 ///
 /// The first code creates the challenge (`challenge_factor`), or, on an enrolment nobody has
-/// shown yet, the factor and its challenge; later codes reuse it.
+/// shown yet, the factor and its challenge; later codes reuse it. If that challenge's 10 minutes
+/// are over, the same code is tried once more on a new challenge, which replaces it.
 pub fn two_factor(request: Request, code: impl Into<String>) -> TwoFactorSignIn {
     TwoFactorSignIn {
         request,
@@ -90,14 +94,15 @@ impl TwoFactorSignIn {
                 id
             }
         };
-        let mut params = AuthenticateWithTotpParams::new(code, token, challenge_id);
-        params.ip_address = Some(request.ip().to_string());
-        params.user_agent = request.header("user-agent").map(str::to_owned);
-        let result = workos
-            .client()
-            .user_management()
-            .authenticate_with_totp(params)
-            .await;
+        let mut result = grant(&workos, &request, &code, &token, challenge_id).await;
+        if is_expired_challenge(&result) {
+            // A challenge lasts 10 minutes and the pending sign-in 15 (live run): the code may be
+            // right and only its challenge stale. A new challenge on the same factor, and the same
+            // code once more; a wrong code then counts as usual.
+            let id = challenge_first_factor(&workos, &mut state).await?;
+            pending::store(&session, &state);
+            result = grant(&workos, &request, &code, &token, id).await;
+        }
         super::codes::answer(request, &session, state, result, Action::Code).await
     }
 }
@@ -111,6 +116,29 @@ impl IntoFuture for TwoFactorSignIn {
     }
 }
 
+/// The TOTP grant for `code` on challenge `challenge_id`.
+async fn grant(
+    workos: &Workos,
+    request: &Request,
+    code: &str,
+    token: &workos::SecretString,
+    challenge_id: String,
+) -> Result<workos::AuthenticateResponse, workos::Error> {
+    let mut params = AuthenticateWithTotpParams::new(code.to_owned(), token.clone(), challenge_id);
+    params.ip_address = Some(request.ip().to_string());
+    params.user_agent = request.header("user-agent").map(str::to_owned);
+    workos
+        .client()
+        .user_management()
+        .authenticate_with_totp(params)
+        .await
+}
+
+/// WorkOS's `one_time_code_expired` on the TOTP grant: the challenge's 10 minutes are over.
+fn is_expired_challenge<T>(result: &Result<T, workos::Error>) -> bool {
+    matches!(result, Err(workos::Error::Api(api)) if api.code.as_deref() == Some("one_time_code_expired"))
+}
+
 fn is_two_factor(step: Step) -> bool {
     matches!(step, Step::TwoFactor | Step::TwoFactorEnrol)
 }
@@ -120,25 +148,34 @@ fn is_two_factor(step: Step) -> bool {
 async fn challenge(workos: &Workos, state: &mut PendingState) -> Result<String, SignInError> {
     if state.step == Step::TwoFactorEnrol {
         enrol(workos, state).await?;
+        state
+            .challenge_id
+            .clone()
+            .ok_or_else(|| malformed("an enrolment without a challenge"))
     } else {
-        let factor = state
-            .factors
-            .first()
-            .ok_or_else(|| malformed("an `mfa_challenge` without a factor"))?;
-        let params =
-            ChallengeFactorParams::new(ChallengeAuthenticationFactor { sms_template: None });
-        let challenge = workos
-            .client()
-            .multi_factor_auth()
-            .challenge_factor(&factor.id, params)
-            .await
-            .map_err(|error| SignInError::from_workos(error, Action::Send))?;
-        state.challenge_id = Some(challenge.id);
+        challenge_first_factor(workos, state).await
     }
-    state
-        .challenge_id
-        .clone()
-        .ok_or_else(|| malformed("an enrolment without a challenge"))
+}
+
+/// A new `challenge_factor` on `state`'s first factor (on an enrolment, the factor it enrolled),
+/// kept in `state`.
+async fn challenge_first_factor(
+    workos: &Workos,
+    state: &mut PendingState,
+) -> Result<String, SignInError> {
+    let factor = state
+        .factors
+        .first()
+        .ok_or_else(|| malformed("an `mfa_challenge` without a factor"))?;
+    let params = ChallengeFactorParams::new(ChallengeAuthenticationFactor { sms_template: None });
+    let challenge = workos
+        .client()
+        .multi_factor_auth()
+        .challenge_factor(&factor.id, params)
+        .await
+        .map_err(|error| SignInError::from_workos(error, Action::Send))?;
+    state.challenge_id = Some(challenge.id.clone());
+    Ok(challenge.id)
 }
 
 /// The enrolment of a `two-factor-enrol` pending sign-in, for [`props`](super::props): created

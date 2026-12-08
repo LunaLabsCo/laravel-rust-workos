@@ -7,13 +7,17 @@
 //! - an unverified user's grant answers `403 email_verification_required` with the email, the
 //!   pending token and `email_verification_id`, and **no `user`**;
 //! - `GET /user_management/email_verification/{id}` returns the code (and the `user_id`);
-//! - a resend issues a new code that the same pending token accepts;
-//! - WorkOS allows 3 wrong codes: the 4th answers `one_time_code_too_many_attempts`, and from then
-//!   on so does the right code;
 //! - a pending token is single use (`invalid_pending_authentication_token` after success).
 //!
-//! What staging couldn't show (Magic Auth was off there): an unknown email on `magic_auth`. The
-//! fake answers `404 entity_not_found`, which is one of the refusals the route must hide.
+//! And what the live run measured (`docs/research/live-signin.md`):
+//! - a resend issues a new code under a **new** verification ID; the old ID keeps returning its
+//!   old code, which no longer works, and the same pending token accepts the new one;
+//! - WorkOS allows 3 wrong codes **per code**: the 4th answers `one_time_code_too_many_attempts`,
+//!   and so does the right code after it, until a new code (a resend, a new magic code);
+//! - `magic_auth` for an unknown email creates the user (unverified) with the code, as WorkOS does
+//!   while the dashboard allows sign-up. What it answers with sign-up off is unmeasured; a test
+//!   that needs a refusal queues one with [`FakeWorkos::reply_once`];
+//! - the magic grant for an email with no user is `404 entity_not_found`.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -65,7 +69,7 @@ impl Attempts {
         }
     }
 
-    /// Checks `given`: `Ok` once, else WorkOS's error code.
+    /// Checks `given`: `Ok` once, else WorkOS's error code (its lock is per code).
     pub(super) fn check(&mut self, given: &str) -> Result<(), &'static str> {
         if self.wrong > WRONG_CODES_ALLOWED {
             return Err("one_time_code_too_many_attempts");
@@ -96,7 +100,7 @@ struct Verification {
 #[derive(Debug)]
 struct Pending {
     user_id: String,
-    verification_id: String,
+    /// Wrong codes since the user's last code was sent: WorkOS locks per code.
     wrong: u8,
     used: bool,
 }
@@ -288,8 +292,15 @@ fn magic_auth(state: &mut State, body: Option<&Value>) -> (StatusCode, Value) {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let Some(user) = find_user(state, &email) else {
-        return not_found("User");
+    let user = match find_user(state, &email) {
+        Some(user) => user,
+        // Sign-up: WorkOS creates the user with the code (live run).
+        None => {
+            let id = state.codes.id("user");
+            let user = crate::testing::profile(id, email.trim().to_lowercase()).unverified();
+            state.users.push(user.clone());
+            user
+        }
     };
     let code = state.codes.code();
     let id = state.codes.id("magic_auth");
@@ -314,42 +325,45 @@ fn magic_auth(state: &mut State, body: Option<&Value>) -> (StatusCode, Value) {
     )
 }
 
-/// `POST /user_management/users/{id}/email_verification/send`: a new code for every verification
-/// of the user, so their pending token accepts it.
+/// `POST /user_management/users/{id}/email_verification/send`: a new code under a new
+/// verification ID, which the answer doesn't name (`{user}` only). The old ID keeps its old code;
+/// the user's pending tokens accept the new one, with a fresh count of wrong codes.
 fn resend(state: &mut State, user_id: &str) -> (StatusCode, Value) {
     let Some(user) = state.users.iter().find(|u| u.workos_id == user_id).cloned() else {
         return not_found("User");
     };
     let code = state.codes.code();
-    let mut any = false;
-    for verification in state
+    let id = state.codes.id("email_verification");
+    state.codes.verifications.insert(
+        id,
+        Verification {
+            user_id: user.workos_id.clone(),
+            email: user.email.clone(),
+            code,
+        },
+    );
+    for pending in state
         .codes
-        .verifications
+        .pending
         .values_mut()
-        .filter(|v| v.user_id == user_id)
+        .filter(|p| p.user_id == user_id)
     {
-        verification.code.clone_from(&code);
-        any = true;
-    }
-    if !any {
-        let id = state.codes.id("email_verification");
-        state.codes.verifications.insert(
-            id,
-            Verification {
-                user_id: user.workos_id.clone(),
-                email: user.email.clone(),
-                code,
-            },
-        );
+        pending.wrong = 0;
     }
     (StatusCode::OK, json!({ "user": user_json(&user) }))
 }
 
-pub(super) fn code_error(code: &str) -> (StatusCode, Value) {
+/// WorkOS's answer for a code sent to `subject` (an email, or a challenge ID), with the live
+/// run's messages.
+pub(super) fn code_error(code: &str, subject: &str) -> (StatusCode, Value) {
     let message = match code {
-        "one_time_code_too_many_attempts" => "Too many attempts.",
-        "one_time_code_previously_used" => "The code has already been used.",
-        _ => "Invalid one-time code.",
+        "one_time_code_too_many_attempts" => {
+            format!("One-time code for '{subject}' has had too many failed attempts.")
+        }
+        "one_time_code_previously_used" => {
+            format!("One-time code for '{subject}' was previously used.")
+        }
+        _ => "Invalid one-time code".to_owned(),
     };
     (
         StatusCode::BAD_REQUEST,
@@ -357,28 +371,39 @@ pub(super) fn code_error(code: &str) -> (StatusCode, Value) {
     )
 }
 
-/// The magic-auth grant: the right code signs the user in, or asks an unverified one to verify.
+/// The magic-auth grant: the right code signs the user in, verifying an unverified one.
 fn magic_grant(
     state: &mut State,
     email: &str,
     code: &str,
     invitation_token: &str,
 ) -> (StatusCode, Value) {
+    let Some(user) = find_user(state, email) else {
+        return (
+            StatusCode::NOT_FOUND,
+            json!({
+                "code": "entity_not_found",
+                "message": format!("User not found: '{email}'."),
+                "entity_id": email,
+            }),
+        );
+    };
     let Some(attempts) = state.codes.magic.get_mut(&email.to_lowercase()) else {
-        return code_error("invalid_one_time_code");
+        return code_error("invalid_one_time_code", email);
     };
     if let Err(error) = attempts.check(code) {
-        return code_error(error);
+        return code_error(error, email);
     }
-    let Some(user) = find_user(state, email) else {
-        return code_error("invalid_one_time_code");
-    };
-    let verified = match super::users::accept(state, &user, invitation_token) {
-        Ok(verified) => verified,
-        Err(answer) => return answer,
-    };
-    if !user.email_verified && !verified {
-        return verification_required(state, &user);
+    if let Err(answer) = super::users::accept(state, &user, invitation_token) {
+        return answer;
+    }
+    // The emailed code proves the address: WorkOS verifies it, no verify step (live run).
+    for stored in state
+        .users
+        .iter_mut()
+        .filter(|u| u.workos_id == user.workos_id)
+    {
+        stored.email_verified = true;
     }
     state.grant(TokenBuilder::new(user.workos_id))
 }
@@ -403,7 +428,6 @@ pub(super) fn verification_required(
         token.clone(),
         Pending {
             user_id: user.workos_id.clone(),
-            verification_id: verification_id.clone(),
             wrong: 0,
             used: false,
         },
@@ -454,22 +478,28 @@ fn verification_grant(state: &mut State, token: &str, code: &str) -> (StatusCode
     if pending.used {
         return invalid_pending();
     }
-    if pending.wrong > WRONG_CODES_ALLOWED {
-        return code_error("one_time_code_too_many_attempts");
-    }
-    let expected = state
+    // The user's newest code is the one that works.
+    let Some((expected, email)) = state
         .codes
         .verifications
-        .get(&pending.verification_id)
-        .map(|v| v.code.clone())
-        .unwrap_or_default();
+        .iter()
+        .filter(|(_, v)| v.user_id == pending.user_id)
+        .max_by_key(|(id, _)| id_number(id))
+        .map(|(_, v)| (v.code.clone(), v.email.clone()))
+    else {
+        return invalid_pending();
+    };
+    if pending.wrong > WRONG_CODES_ALLOWED {
+        return code_error("one_time_code_too_many_attempts", &email);
+    }
     if code != expected {
         pending.wrong += 1;
-        return code_error(if pending.wrong > WRONG_CODES_ALLOWED {
+        let error = if pending.wrong > WRONG_CODES_ALLOWED {
             "one_time_code_too_many_attempts"
         } else {
             "invalid_one_time_code"
-        });
+        };
+        return code_error(error, &email);
     }
     pending.used = true;
     let user_id = pending.user_id.clone();

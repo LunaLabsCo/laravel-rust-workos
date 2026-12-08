@@ -77,7 +77,8 @@ pub struct VerifyMagicCode {
 /// code ([`signin::magic_code`](crate::signin::magic_code)), for the email the pending sign-in
 /// holds.
 ///
-/// - Right code: signed in (or the next step, such as `verify-email` for an unverified user).
+/// - Right code: signed in, or the next step (two-factor, an organization). The code verifies an
+///   unverified user's email, so there is no `verify-email` step here (live run).
 /// - Wrong or expired code: a field error on `code`; the 3rd ends the sign-in, as on the
 ///   verify-email step.
 /// - No pending sign-in: the login page with "Your sign-in expired.".

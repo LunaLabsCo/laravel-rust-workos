@@ -2,13 +2,16 @@
 //! `mfa_challenge` and `mfa_enrollment` ([`Continue::TwoFactor`](super::Continue::TwoFactor) and
 //! [`Continue::TwoFactorEnrol`](super::Continue::TwoFactorEnrol)).
 //!
-//! **Modelled, not measured.** MFA was off on staging (C0 spike, `docs/research/spike-signin.md`),
-//! so these answers follow the reference, not a recorded exchange:
+//! **Measured** on staging in the live run (`docs/research/live-signin.md`):
 //! - the enrolment returns the factor (QR code, secret, URI) and a challenge, and the TOTP grant
-//!   accepts that challenge;
-//! - a wrong code is `400 invalid_one_time_code`, and after 3 the pending sign-in is locked
-//!   (`one_time_code_too_many_attempts`), as WorkOS does for its emailed codes;
-//! - the right code is always [`DEFAULT_CODE`] (`123456`): the fake has no clock to run TOTP on.
+//!   accepts that challenge; `challenge_factor` works on the new factor too;
+//! - a wrong code is `400 invalid_one_time_code`, and the 4th wrong code on a **challenge** locks
+//!   it (`one_time_code_too_many_attempts`, the right code failing after): a new challenge on the
+//!   same pending token starts over;
+//! - a challenge lasts 10 minutes, then answers `400 one_time_code_expired`
+//!   ([`FakeWorkos::expire_totp_challenges`]).
+//!
+//! The right code is always [`DEFAULT_CODE`] (`123456`): the fake has no clock to run TOTP on.
 //!
 //! A successful grant signs in as the others do, through the user's
 //! [`organizations`](FakeWorkos::organizations).
@@ -24,7 +27,7 @@ use super::{FakeWorkos, State, TIMESTAMP, not_found, orgs};
 /// The factor [`Continue::TwoFactor`](super::Continue::TwoFactor) names.
 const CONTINUE_FACTOR: &str = "auth_factor_fake";
 
-/// Wrong codes allowed before WorkOS locks the pending sign-in.
+/// Wrong codes allowed before WorkOS locks the challenge.
 const WRONG_CODES_ALLOWED: u8 = 3;
 
 /// The base32 secret of every factor the fake enrols.
@@ -35,11 +38,17 @@ const SECRET: &str = "JBSWY3DPEHPK3PXP";
 pub(super) struct Mfa {
     /// Enrolled factors: (factor ID, user ID).
     factors: Vec<(String, String)>,
-    /// Challenges by ID, to their factor.
-    challenges: HashMap<String, String>,
-    /// Wrong codes per pending token.
-    wrong: HashMap<String, u8>,
+    /// Challenges by ID.
+    challenges: HashMap<String, Challenge>,
     issued: u64,
+}
+
+/// A challenge: its factor, its wrong codes, and whether its 10 minutes are over.
+#[derive(Debug)]
+struct Challenge {
+    factor: String,
+    wrong: u8,
+    expired: bool,
 }
 
 impl Mfa {
@@ -69,6 +78,14 @@ impl FakeWorkos {
             .filter(|(_, user)| user == workos_id)
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// Ends every TOTP challenge issued so far, as if 10 minutes had passed: the TOTP grant then
+    /// answers `400 one_time_code_expired` for them. Challenges created later are fresh.
+    pub fn expire_totp_challenges(&self) {
+        for challenge in self.state().mfa.challenges.values_mut() {
+            challenge.expired = true;
+        }
     }
 }
 
@@ -133,14 +150,22 @@ fn enrol(state: &mut State, user: &str, body: Option<&Value>) -> (StatusCode, Va
     )
 }
 
-/// A new challenge on `factor`: no `expires_at` (TOTP) and no `code`.
+/// A new challenge on `factor`, for 10 minutes, with no `code`.
 fn challenge(state: &mut State, factor: &str) -> Value {
     let id = state.mfa.id("auth_challenge");
-    state.mfa.challenges.insert(id.clone(), factor.to_owned());
+    state.mfa.challenges.insert(
+        id.clone(),
+        Challenge {
+            factor: factor.to_owned(),
+            wrong: 0,
+            expired: false,
+        },
+    );
     json!({
         "object": "authentication_challenge",
         "id": id,
         "authentication_factor_id": factor,
+        "expires_at": "2026-01-01T00:10:00.000Z",
         "created_at": TIMESTAMP,
         "updated_at": TIMESTAMP,
     })
@@ -165,36 +190,43 @@ pub(super) fn authenticate(
     let Some(user) = orgs::pending_user(state, &token) else {
         return Some(orgs::pending_expired());
     };
-    let wrong = state.mfa.wrong.entry(token.clone()).or_default();
-    if *wrong > WRONG_CODES_ALLOWED {
-        return Some(code_error("one_time_code_too_many_attempts"));
-    }
+    let id = field("authentication_challenge_id");
     let owned = state
         .mfa
         .challenges
-        .get(&field("authentication_challenge_id"))
-        .is_some_and(|factor| state.mfa.owns(&user, factor));
+        .get(&id)
+        .is_some_and(|challenge| state.mfa.owns(&user, &challenge.factor));
     if !owned {
         return Some(not_found("Authentication challenge"));
     }
+    let challenge = state.mfa.challenges.get_mut(&id).expect("checked above");
+    if challenge.wrong > WRONG_CODES_ALLOWED {
+        return Some(code_error("one_time_code_too_many_attempts", &id));
+    }
+    if challenge.expired {
+        return Some(code_error("one_time_code_expired", &id));
+    }
     if field("code") != DEFAULT_CODE {
-        let wrong = state.mfa.wrong.entry(token).or_default();
-        *wrong += 1;
-        return Some(code_error(if *wrong > WRONG_CODES_ALLOWED {
+        challenge.wrong += 1;
+        let code = if challenge.wrong > WRONG_CODES_ALLOWED {
             "one_time_code_too_many_attempts"
         } else {
             "invalid_one_time_code"
-        }));
+        };
+        return Some(code_error(code, &id));
     }
     orgs::use_pending(state, &token);
     Some(orgs::memberships(state, &user))
 }
 
-fn code_error(code: &str) -> (StatusCode, Value) {
-    let message = if code == "one_time_code_too_many_attempts" {
-        "Too many attempts."
-    } else {
-        "Invalid one-time code."
+/// WorkOS's answer for a code on challenge `id` (the live run's messages).
+fn code_error(code: &str, id: &str) -> (StatusCode, Value) {
+    let message = match code {
+        "one_time_code_too_many_attempts" => {
+            format!("One-time code for '{id}' has had too many failed attempts.")
+        }
+        "one_time_code_expired" => format!("One-time code for '{id}' has expired."),
+        _ => "Invalid one-time code".to_owned(),
     };
     (
         StatusCode::BAD_REQUEST,

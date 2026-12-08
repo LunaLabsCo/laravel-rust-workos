@@ -81,7 +81,7 @@ impl State {
 
     /// `POST /user_management/password_reset/confirm {token, new_password}`: a token works once
     /// (`404 password_reset_token_not_found` after, or for one the fake never issued);
-    /// [`WEAK_PASSWORD`] fails WorkOS's policy. Success verifies the email and ends every session
+    /// [`WEAK_PASSWORD`] fails WorkOS's policy (`400 password_reset_error`). Success verifies the email and ends every session
     /// the user has: their refresh tokens answer `invalid_grant` from then on.
     pub(super) fn confirm_password_reset(&mut self, body: Option<&Value>) -> (StatusCode, Value) {
         let field = |key: &str| body.and_then(|b| b.get(key)).and_then(Value::as_str);
@@ -100,15 +100,13 @@ impl State {
             );
         };
         if field("new_password") == Some(WEAK_PASSWORD) {
+            // Not `create_user`'s `password_strength_error`: the live run's answer.
             return (
-                StatusCode::UNPROCESSABLE_ENTITY,
+                StatusCode::BAD_REQUEST,
                 json!({
-                    "code": "password_strength_error",
-                    "message": "Password does not meet strength requirements.",
-                    "errors": [
-                        { "code": "password_too_short", "message": "Password must be at least 10 characters." },
-                        { "code": "password_too_weak", "message": "Password is too weak." },
-                    ],
+                    "code": "password_reset_error",
+                    "message": "Could not reset password.",
+                    "errors": super::weak_password_rules(),
                 }),
             );
         }
@@ -127,8 +125,11 @@ impl State {
         let Some(user) = self.users.iter_mut().find(|user| user.workos_id == user_id) else {
             return super::not_found("User");
         };
+        // WorkOS answers with the user as it was before the reset (`email_verified` still
+        // `false` for an unverified one), and verifies the email right after (live run).
+        let answer = json!({ "user": user_json(user) });
         user.email_verified = true;
-        (StatusCode::OK, json!({ "user": user_json(user) }))
+        (StatusCode::OK, answer)
     }
 }
 

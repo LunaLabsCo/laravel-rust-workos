@@ -76,6 +76,8 @@ jsonwebtoken = { version = "=10.3.0", default-features = false, features = ["aws
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
 futures-util = "0.3"
+# `tests/live_signin.rs`: TOTP codes for the live run (already in the lock through the SDK).
+sha1 = "0.11"
 
 [package.metadata.docs.rs]
 features = [

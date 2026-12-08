@@ -120,7 +120,14 @@ pub async fn reset_password(token: &str, password: &str) -> Result<Profile, Sign
         .confirm_password_reset(params)
         .await
     {
-        Ok(response) => Ok(Profile::from(response.user)),
+        Ok(response) => {
+            // WorkOS answers with the user as it was before the reset, so an unverified user
+            // reads `email_verified: false`; the email is verified by the time it answers (live
+            // run, `docs/research/live-signin.md`). The emailed token proved the address.
+            let mut profile = Profile::from(response.user);
+            profile.email_verified = true;
+            Ok(profile)
+        }
         Err(error) => Err(SignInError::from_workos(error, Action::ResetPassword)),
     }
 }

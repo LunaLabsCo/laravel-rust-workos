@@ -188,7 +188,11 @@ pub(super) async fn answer(
 ///
 /// **It never tells whether the email has an account.** WorkOS refusing the email (an unknown
 /// one, with sign-up off; a disabled method) answers exactly like a sent code, and the refusal is
-/// logged. Only WorkOS's throttle and an outage are errors. With `WORKOS_EMAILS=app`, it
+/// logged. Only WorkOS's throttle and an outage are errors.
+///
+/// **For an unknown email it signs up:** while the dashboard allows sign-up, WorkOS creates the
+/// user (unverified) as it creates the code, so every address typed here becomes a WorkOS user,
+/// whether or not the code is ever entered. With `WORKOS_EMAILS=app`, it
 /// dispatches [`MagicCodeCreated`] for the app's mailer.
 ///
 /// The answer is always [`Outcome::Pending`] on step `magic-code`, with the `status` "We sent a

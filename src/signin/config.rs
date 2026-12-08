@@ -42,7 +42,8 @@ pub struct SigninConfig {
     /// the dashboard's "Sign up" toggle may not stop it.
     pub register: bool,
     /// `WORKOS_SIGNIN_MAGIC_CODE`: email codes. Off by default, like `register`: WorkOS's magic
-    /// auth signs unknown emails up.
+    /// auth signs unknown emails up. Sending the code already creates the WorkOS user
+    /// (unverified), before anyone enters it, unless the dashboard turns sign-up off.
     pub magic_code: bool,
     /// `WORKOS_SIGNIN_INVITATIONS`: accept `invitation_token`, and sign-up with one even when
     /// `register` is off.

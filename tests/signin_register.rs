@@ -362,8 +362,8 @@ async fn a_taken_email_is_a_field_error(app: Application) {
 #[laravel::test(app = create)]
 async fn a_weak_password_gets_each_failed_rule(app: Application) {
     let rules = json!({ "password": [
-        "Password must be at least 10 characters.",
-        "Password is too weak.",
+        "The provided password does not meet the minimum length requirements. Please try a password with 10 or more characters.",
+        "The provided password is not strong enough.",
     ] });
     let response = post(&app, "/workos/register")
         .form(new_user(NEWCOMER, "weak"))

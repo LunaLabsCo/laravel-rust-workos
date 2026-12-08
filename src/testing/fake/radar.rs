@@ -98,7 +98,7 @@ pub(super) fn authenticate(
         return Some(not_found("Radar challenge"));
     };
     if let Err(code) = challenge.attempts.check(&field("code")) {
-        return Some(code_error(code));
+        return Some(code_error(code, &field("radar_challenge_id")));
     }
     orgs::use_pending(state, &token);
     Some(orgs::memberships(state, &user))
