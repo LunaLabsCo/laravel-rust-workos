@@ -10,7 +10,9 @@ use workos::transport::{
 
 use super::mint::TokenBuilder;
 
+mod orgs;
 mod signin;
+pub use self::orgs::Continue;
 use crate::client::Workos;
 use crate::config::WorkosConfig;
 use crate::session::TokenSet;
@@ -68,7 +70,8 @@ pub struct RecordedRequest {
 /// | `GET /user_management/users/{id}` | the user, or `404` |
 /// | `DELETE /user_management/users/{id}` | removes the user; `204`, or `404` |
 /// | `GET /events` | an empty list |
-/// | `POST /user_management/sessions/revoke` | `204` |
+/// | `POST /user_management/authenticate`, `organization-selection` | see [`organizations`](Self::organizations) |
+/// | `POST /user_management/sessions/revoke` | `204`, or the next queued [`next_revoke`](Self::next_revoke) failure |
 /// | `POST /user_management/magic_auth` | a code ([`next_code`](Self::next_code), else `123456`) for a known email; `404` for an unknown one |
 /// | `POST /user_management/authenticate`, magic-auth and email-verification grants | the right code signs in; an [`unverified`](crate::store::Profile::unverified) user's magic grant answers `403 email_verification_required` (no `user`, as on WorkOS). 3 wrong codes are allowed, then `one_time_code_too_many_attempts`; a pending token works once |
 /// | `GET /user_management/email_verification/{id}` | the verification, with its `user_id` and code |
@@ -88,6 +91,8 @@ struct State {
     client_id: String,
     users: Vec<Profile>,
     refreshes: VecDeque<Outcome>,
+    /// What the next session revocations answer.
+    revokes: VecDeque<Outcome>,
     /// How long refresh-token grants take to answer.
     refresh_latency: Option<std::time::Duration>,
     requests: Vec<RecordedRequest>,
@@ -104,6 +109,8 @@ struct State {
     issued: u64,
     /// Magic codes, email verifications and pending sign-ins.
     codes: signin::Codes,
+    /// Organizations, and the continuations a code exchange or a selection answers with.
+    orgs: orgs::Orgs,
 }
 
 impl FakeWorkos {
@@ -149,6 +156,12 @@ impl FakeWorkos {
     /// Queues the outcome of the next refresh-token grant.
     pub fn next_refresh(&self, outcome: Outcome) {
         self.state().refreshes.push_back(outcome);
+    }
+
+    /// Queues the outcome of the next `POST /user_management/sessions/revoke`: `Ok` is a `204`,
+    /// anything else a `500` from WorkOS.
+    pub fn next_revoke(&self, outcome: Outcome) {
+        self.state().revokes.push_back(outcome);
     }
 
     /// Makes every refresh-token grant wait `latency` before answering, so concurrent refreshes
@@ -301,7 +314,13 @@ impl State {
                 json!({ "object": "list", "data": [], "list_metadata": {} }),
             ),
             (&Method::POST, ["user_management", "sessions", "revoke"]) => {
-                (StatusCode::NO_CONTENT, Value::Null)
+                match self.revokes.pop_front().unwrap_or_default() {
+                    Outcome::Ok => (StatusCode::NO_CONTENT, Value::Null),
+                    _ => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "message": "Internal Server Error" }),
+                    ),
+                }
             }
             #[cfg(feature = "signin")]
             (&Method::POST, ["user_management", "password_reset"]) => {
@@ -319,6 +338,9 @@ impl State {
     }
 
     fn authenticate(&mut self, body: Option<&Value>) -> (StatusCode, Value) {
+        if let Some(answer) = orgs::authenticate(self, body) {
+            return answer;
+        }
         let field = |key: &str| body.and_then(|b| b.get(key)).and_then(Value::as_str);
         match field("grant_type") {
             Some("authorization_code") => {

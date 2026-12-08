@@ -7,6 +7,11 @@ use laravel::http::{Request, Response};
 ///
 /// Without a WorkOS session (no tokens, or tokens that don't verify) it only logs out locally and
 /// redirects to `WORKOS_LOGOUT_REDIRECT` or `/`, like PHP.
+///
+/// With `WORKOS_LOGOUT=revoke` ([`LogoutMode::Revoke`](crate::config::LogoutMode::Revoke)) it
+/// revokes the WorkOS session with an API call instead and redirects straight to
+/// `WORKOS_LOGOUT_REDIRECT` or `/`, so the browser never visits WorkOS. A failed revoke is logged;
+/// the user is logged out locally either way.
 pub async fn logout(request: Request) -> laravel::Result<Response> {
     #[cfg(feature = "session-laravel")]
     {
@@ -70,6 +75,10 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
     .await?;
 
     let workos = laravel::resolve::<crate::client::Workos>().await?;
+    if super::config().logout == crate::config::LogoutMode::Revoke {
+        revoke(&workos, claims.sid).await;
+        return Ok(Redirect::to(return_to.unwrap_or_else(|| "/".to_owned())).into_response());
+    }
     let mut params = GetLogoutUrlParams::new(claims.sid);
     params.return_to = return_to;
     let url = workos
@@ -79,6 +88,28 @@ async fn laravel_session(request: Request) -> laravel::Result<Response> {
         .map_err(Error::from)
         .into_laravel()?;
     super::redirect(inertia, &url)
+}
+
+/// Ends WorkOS session `sid` with an API call (`WORKOS_LOGOUT=revoke`). The local logout already
+/// happened, so a failure (WorkOS down) is logged rather than shown: the session's tokens are gone
+/// from this browser, and WorkOS ends the session when its refresh token expires.
+#[cfg(feature = "session-laravel")]
+async fn revoke(workos: &crate::client::Workos, sid: String) {
+    use workos::RevokeSession;
+    use workos::resources::user_management::RevokeSessionParams;
+
+    let params = RevokeSessionParams::new(RevokeSession { session_id: sid });
+    if let Err(error) = workos
+        .client()
+        .user_management()
+        .revoke_session(params)
+        .await
+    {
+        tracing::warn!(
+            error = %error,
+            "laravel-rust-workos: couldn't revoke the WorkOS session at logout; logged out locally"
+        );
+    }
 }
 
 /// PHP's `url($redirectTo)`: WorkOS needs an absolute `return_to`.

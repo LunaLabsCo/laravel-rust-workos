@@ -1,0 +1,239 @@
+//! [`FakeWorkos`]'s organization selection, and the continuations a code exchange or a selection
+//! can answer with (C7). The bodies are the ones the C0 spike measured on WorkOS
+//! (`docs/research/spike-signin.md`). `email_verification_required` goes through the code half
+//! ([`signin`](super::signin)), so the verify-email grant accepts its pending token.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+use http::StatusCode;
+use serde_json::{Value, json};
+
+use super::{FakeWorkos, State};
+use crate::testing::TokenBuilder;
+
+/// What a code exchange or an organization selection answers instead of tokens, queued with
+/// [`FakeWorkos::next_code_exchange`] or [`FakeWorkos::next_organization_selection`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Continue {
+    /// `403 email_verification_required`, with `email` and `email_verification_id` and no
+    /// `user`, as WorkOS sends it.
+    VerifyEmail,
+    /// `403 mfa_challenge` with one TOTP factor, `auth_factor_fake`.
+    TwoFactor,
+    /// `400 sso_required` (OAuth-shaped) naming these SSO connections.
+    SsoRequired(Vec<String>),
+    /// `403 organization_authentication_methods_required` with these methods, such as
+    /// `[("password", false), ("google_oauth", true)]`.
+    AuthMethods(Vec<(String, bool)>),
+    /// `400 invalid_pending_authentication_token`: WorkOS no longer knows the pending sign-in.
+    PendingExpired,
+}
+
+/// The fake's organizations and queued continuations.
+#[derive(Debug, Default)]
+pub(super) struct Orgs {
+    /// Each user's organizations, by WorkOS user ID.
+    organizations: HashMap<String, Vec<(String, String)>>,
+    code_exchanges: VecDeque<Continue>,
+    organization_selections: VecDeque<Continue>,
+    /// Pending authentication tokens the fake issued and not yet used, to their user.
+    pending: HashMap<String, String>,
+    issued: u64,
+}
+
+impl FakeWorkos {
+    /// Makes user `workos_id` a member of `organizations` (ID and name). With one, the user's
+    /// code exchange signs in to it (its `org_id` claim). With more, it answers
+    /// `organization_selection_required` listing them, and
+    /// `POST /user_management/authenticate` with the organization-selection grant signs them in
+    /// to the chosen one (its `org_id` claim).
+    #[must_use]
+    pub fn organizations<I, A, B>(self, workos_id: impl Into<String>, organizations: I) -> Self
+    where
+        I: IntoIterator<Item = (A, B)>,
+        A: Into<String>,
+        B: Into<String>,
+    {
+        let organizations = organizations
+            .into_iter()
+            .map(|(id, name)| (id.into(), name.into()))
+            .collect();
+        self.state()
+            .orgs
+            .organizations
+            .insert(workos_id.into(), organizations);
+        self
+    }
+
+    /// Queues what the next authorization-code exchange answers instead of tokens, for the user
+    /// the code names (the code is the user ID, else the first user).
+    pub fn next_code_exchange(&self, answer: Continue) {
+        self.state().orgs.code_exchanges.push_back(answer);
+    }
+
+    /// Queues what the next valid organization selection answers instead of tokens.
+    pub fn next_organization_selection(&self, answer: Continue) {
+        self.state().orgs.organization_selections.push_back(answer);
+    }
+}
+
+/// The grants this module answers (a code exchange with a queued continuation or several
+/// organizations, and organization selection), or `None` for the others.
+pub(super) fn authenticate(state: &mut State, body: Option<&Value>) -> Option<(StatusCode, Value)> {
+    state.orgs_authenticate(body)
+}
+
+impl State {
+    fn orgs_authenticate(&mut self, body: Option<&Value>) -> Option<(StatusCode, Value)> {
+        let field = |key: &str| body.and_then(|b| b.get(key)).and_then(Value::as_str);
+        match field("grant_type")? {
+            "authorization_code" => {
+                let code = field("code").unwrap_or_default();
+                let user = self
+                    .users
+                    .iter()
+                    .find(|user| user.workos_id == code)
+                    .or_else(|| self.users.first())?
+                    .workos_id
+                    .clone();
+                if let Some(answer) = self.orgs.code_exchanges.pop_front() {
+                    return Some(self.continuation(&user, &answer));
+                }
+                match self.orgs.organizations.get(&user)?.as_slice() {
+                    [] => None,
+                    // One membership: WorkOS signs in to it.
+                    [(organization, _)] => {
+                        let token = TokenBuilder::new(user.clone()).org(organization.clone());
+                        Some(self.grant(token))
+                    }
+                    _ => Some(self.select_organization(&user)),
+                }
+            }
+            "urn:workos:oauth:grant-type:organization-selection" => {
+                let token = field("pending_authentication_token").unwrap_or_default();
+                let organization = field("organization_id").unwrap_or_default().to_owned();
+                Some(self.organization_selection(token, &organization))
+            }
+            _ => None,
+        }
+    }
+
+    fn organization_selection(&mut self, token: &str, organization: &str) -> (StatusCode, Value) {
+        let Some(user) = self.orgs.pending.get(token).cloned() else {
+            return pending_expired();
+        };
+        let member = self
+            .orgs
+            .organizations
+            .get(&user)
+            .is_some_and(|organizations| organizations.iter().any(|(id, _)| id == organization));
+        if !member {
+            return (
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "code": "invalid_organization_id",
+                    "message": format!("The organization_id '{organization}' is invalid and may no longer exist."),
+                }),
+            );
+        }
+        // Single use, like WorkOS's.
+        self.orgs.pending.remove(token);
+        if let Some(answer) = self.orgs.organization_selections.pop_front() {
+            return self.continuation(&user, &answer);
+        }
+        self.grant(TokenBuilder::new(user).org(organization))
+    }
+
+    /// `403 organization_selection_required` for `user`.
+    fn select_organization(&mut self, user: &str) -> (StatusCode, Value) {
+        let token = self.pending_token(user);
+        let organizations: Vec<Value> = self.orgs.organizations[user]
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        (
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "organization_selection_required",
+                "message": "The user must choose an organization to finish their authentication.",
+                "pending_authentication_token": token,
+                "user": self.user_for(user),
+                "organizations": organizations,
+            }),
+        )
+    }
+
+    fn continuation(&mut self, user: &str, answer: &Continue) -> (StatusCode, Value) {
+        let user_json = self.user_for(user);
+        let email = user_json["email"].clone();
+        match answer {
+            Continue::VerifyEmail => {
+                let profile = self.users.iter().find(|u| u.workos_id == user).cloned();
+                match profile {
+                    Some(profile) => super::signin::verification_required(self, &profile),
+                    None => pending_expired(),
+                }
+            }
+            Continue::TwoFactor => {
+                let token = self.pending_token(user);
+                (
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "code": "mfa_challenge",
+                        "message": "The user must complete an MFA challenge to finish authenticating.",
+                        "pending_authentication_token": token,
+                        "authentication_factors": [
+                            { "object": "authentication_factor", "id": "auth_factor_fake", "type": "totp" },
+                        ],
+                        "user": user_json,
+                    }),
+                )
+            }
+            Continue::SsoRequired(connection_ids) => (
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": "sso_required",
+                    "error_description": "User must authenticate using one of the matching connections.",
+                    "email": email,
+                    "connection_ids": connection_ids,
+                }),
+            ),
+            Continue::AuthMethods(methods) => {
+                let methods: BTreeMap<&str, bool> = methods
+                    .iter()
+                    .map(|(name, on)| (name.as_str(), *on))
+                    .collect();
+                (
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "organization_authentication_methods_required",
+                        "error_description": "The organization requires a different authentication method.",
+                        "email": email,
+                        "sso_connection_ids": [],
+                        "auth_methods": methods,
+                    }),
+                )
+            }
+            Continue::PendingExpired => pending_expired(),
+        }
+    }
+
+    /// A new pending authentication token for `user`.
+    fn pending_token(&mut self, user: &str) -> String {
+        self.orgs.issued += 1;
+        let token = format!("pending_fake_{}", self.orgs.issued);
+        self.orgs.pending.insert(token.clone(), user.to_owned());
+        token
+    }
+}
+
+fn pending_expired() -> (StatusCode, Value) {
+    (
+        StatusCode::BAD_REQUEST,
+        json!({
+            "code": "invalid_pending_authentication_token",
+            "message": "The pending authentication token has expired or is invalid.",
+        }),
+    )
+}
