@@ -1,9 +1,25 @@
 use laravel::auth::Authenticatable;
 use laravel::container::Container;
+use laravel::db::{self, AnyRow, FromRow, Migrations, col, values};
 use laravel::hash::PasswordHash;
 use laravel::time::Timestamp;
 
 use super::{Profile, StoreChange, Synced, UserStore};
+
+/// The table `DbStore` reads and writes. A configurable name would need `AssertSqlSafe`.
+const TABLE: &str = "users";
+
+/// The columns `DbUser` reads. Named explicitly: the app's table may have more (`password`, …).
+const COLUMNS: [&str; 6] = [
+    "id",
+    "workos_id",
+    "name",
+    "email",
+    "avatar",
+    "email_verified_at",
+];
+
+db::migrations!(fn embedded_migrations = "database/migrations");
 
 /// A row of the `users` table, with the PHP package's columns (`workos_id`, `avatar`).
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +39,23 @@ pub struct DbUser {
     pub email_verified_at: Option<Timestamp>,
 }
 
+impl FromRow for DbUser {
+    fn from_row(row: &AnyRow) -> laravel::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            // NULL only in rows that predate the migration on an app's existing `users` table
+            // (users who never signed in with WorkOS).
+            workos_id: row
+                .try_get::<Option<String>>("workos_id")?
+                .unwrap_or_default(),
+            name: row.try_get("name")?,
+            email: row.try_get("email")?,
+            avatar: row.try_get::<Option<String>>("avatar")?.unwrap_or_default(),
+            email_verified_at: row.try_get("email_verified_at")?,
+        })
+    }
+}
+
 impl Authenticatable for DbUser {
     type Id = i64;
 
@@ -40,9 +73,67 @@ impl Authenticatable for DbUser {
 }
 
 /// Users in the app's database, in a `users` table with a unique `workos_id` column. Ships a
-/// migration. Needs a database driver feature (`sqlite`, `postgres`, `mysql`).
+/// migration ([`DbStore::migrations`]). Needs a database driver feature (`sqlite`, `postgres`,
+/// `mysql`).
+///
+/// Like the PHP package, [`sync`](UserStore::sync) creates a user with `name`, `email`,
+/// `workos_id`, `avatar` and `email_verified_at = now`, and on later sign-ins updates only the
+/// `avatar`. If the app's `users` table has other `NOT NULL` columns without defaults (such as
+/// `password`), make them nullable, or inserts fail.
 #[derive(Clone, Debug, Default)]
 pub struct DbStore;
+
+impl DbStore {
+    /// The migration that creates the `users` table, or adds `workos_id`, `avatar` and
+    /// `email_verified_at` to an existing one. The service provider registers it; register it
+    /// yourself (`with_migrations`) only when you build an application without the provider.
+    pub fn migrations() -> Migrations {
+        embedded_migrations()
+    }
+
+    async fn insert(profile: &Profile) -> laravel::Result<DbUser> {
+        let now = now();
+        let name = full_name(profile);
+        let avatar = profile.avatar_url.clone().unwrap_or_default();
+        let id = db::table(TABLE)
+            .insert_get_id(
+                values! {
+                    name: name.as_str(),
+                    email: profile.email.as_str(),
+                    email_verified_at: now,
+                    workos_id: profile.workos_id.as_str(),
+                    avatar: avatar.as_str(),
+                    created_at: now,
+                    updated_at: now,
+                },
+                "id",
+            )
+            .await?;
+        Ok(DbUser {
+            id,
+            workos_id: profile.workos_id.clone(),
+            name,
+            email: profile.email.clone(),
+            avatar,
+            email_verified_at: Some(now),
+        })
+    }
+
+    /// PHP's `updateUsing`: only the avatar follows WorkOS (the name and email stay local).
+    async fn update(mut user: DbUser, profile: &Profile) -> laravel::Result<DbUser> {
+        let avatar = profile.avatar_url.clone().unwrap_or_default();
+        let id = user.id;
+        db::table(TABLE)
+            .filter(col("id").eq(id))
+            .update(values! {
+                avatar: avatar.as_str(),
+                updated_at: now(),
+            })
+            .await?;
+        user.avatar = avatar;
+        Ok(user)
+    }
+}
 
 impl UserStore for DbStore {
     type User = DbUser;
@@ -52,18 +143,56 @@ impl UserStore for DbStore {
     }
 
     async fn find(&self, id: &i64) -> laravel::Result<Option<DbUser>> {
-        todo!("U5: db::query!")
+        db::query!("SELECT id, workos_id, name, email, avatar, email_verified_at FROM users WHERE id = {id}")
+            .select_one_as()
+            .await
     }
 
     async fn find_by_workos_id(&self, workos_id: &str) -> laravel::Result<Option<DbUser>> {
-        todo!("U5")
+        db::table(TABLE)
+            .select(COLUMNS)
+            .filter(col("workos_id").eq(workos_id))
+            .first()
+            .await
     }
 
     async fn sync(&self, profile: &Profile) -> laravel::Result<Synced<DbUser>> {
-        todo!("U5: upsert on workos_id; PHP updates only the avatar of an existing user")
+        if let Some(user) = self.find_by_workos_id(&profile.workos_id).await? {
+            return Ok(Synced::Existing(Self::update(user, profile).await?));
+        }
+        match Self::insert(profile).await {
+            Ok(user) => Ok(Synced::Created(user)),
+            // A concurrent first sign-in inserted the same `workos_id` first: use its row.
+            Err(error) if db::is_unique_violation(&error) => {
+                match self.find_by_workos_id(&profile.workos_id).await? {
+                    Some(user) => Ok(Synced::Existing(Self::update(user, profile).await?)),
+                    // Another unique column (such as `email`) clashed: never match by email.
+                    None => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn apply(&self, change: &StoreChange) -> laravel::Result<()> {
         todo!("W2")
     }
+}
+
+/// The current time in whole seconds, as `timestamp` columns store it on every driver (so the
+/// returned user equals the stored row). Uses the app clock, which tests can stop.
+fn now() -> Timestamp {
+    let now = laravel::now().timestamp();
+    Timestamp::from_second(now.as_second()).unwrap_or(now)
+}
+
+/// `first last`, like PHP's `createUsing`, without the stray space when one is missing (`''` when
+/// both are). Same as `Profile::name`, which U4 implements.
+fn full_name(profile: &Profile) -> String {
+    [profile.first_name.as_deref(), profile.last_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
