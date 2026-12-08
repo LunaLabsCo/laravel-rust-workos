@@ -13,7 +13,7 @@ use laravel_workos::WithWorkos;
 use laravel_workos::events::{SignedIn, UserRegistered};
 use laravel_workos::session::{LOGIN_STATE_KEY, SESSION_KEY, TokenSet};
 use laravel_workos::store::{MemoryStore, WorkosUser};
-use laravel_workos::testing::{FakeWorkos, TestWorkos, profile};
+use laravel_workos::testing::{self, FakeWorkos, TestWorkos, profile};
 
 const CLIENT: &str = "client_test";
 const AUTHORIZE: &str = "https://api.workos.com/user_management/authorize";
@@ -94,17 +94,11 @@ fn state_of(login: &TestResponse) -> String {
 /// Starts a login, then comes back from AuthKit as WorkOS user `code` (FakeWorkos treats the code
 /// as the user ID). Returns the callback response.
 async fn sign_in(app: &Application, from: Option<&TestResponse>, code: &str) -> TestResponse {
-    let mut login = app.get("/workos/login");
-    if let Some(previous) = from {
-        login = login.with_cookies_from(previous);
+    let sign_in = testing::sign_in(app, code).header("user-agent", "TestBrowser/1.0");
+    match from {
+        Some(previous) => sign_in.from(previous).await,
+        None => sign_in.await,
     }
-    let login = login.await;
-    login.assert_redirect();
-    let state = state_of(&login);
-    app.get(format!("/workos/callback?code={code}&state={state}"))
-        .header("user-agent", "TestBrowser/1.0")
-        .with_cookies_from(&login)
-        .await
 }
 
 #[laravel::test(app = create)]

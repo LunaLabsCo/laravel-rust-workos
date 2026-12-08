@@ -19,12 +19,14 @@ mod acting;
 mod fake;
 pub mod keys;
 mod mint;
+mod sign_in;
 
 #[cfg(feature = "session-sealed")]
 pub use self::acting::sealed_cookie_for;
 pub use self::acting::{ActingAsMember, MemberBuilder, session_with_tokens};
 pub use self::fake::{FakeWorkos, Outcome, RecordedRequest};
 pub use self::mint::TokenBuilder;
+pub use self::sign_in::{SignIn, sign_in};
 
 /// Swaps the app's [`Workos`](crate::client::Workos) service for one over a [`FakeWorkos`].
 #[derive(Debug)]

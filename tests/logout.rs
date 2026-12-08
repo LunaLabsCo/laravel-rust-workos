@@ -69,18 +69,7 @@ fn create_with_logout_redirect() -> Application {
 
 /// Logs in through login + callback; returns the callback response, for its cookies.
 async fn signed_in(app: &Application) -> TestResponse {
-    let login = app.get("/workos/login").await;
-    let location = login.header("location").expect("a redirect to AuthKit");
-    let state = url::Url::parse(location)
-        .expect("url")
-        .query_pairs()
-        .find(|(key, _)| key == "state")
-        .map(|(_, value)| value.into_owned())
-        .expect("state");
-    let callback = app
-        .get(format!("/workos/callback?code=user_01&state={state}"))
-        .with_cookies_from(&login)
-        .await;
+    let callback = laravel_workos::testing::sign_in(app, "user_01").await;
     callback.assert_authenticated();
     callback
 }

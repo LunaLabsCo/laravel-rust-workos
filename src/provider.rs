@@ -109,6 +109,7 @@ impl<S: crate::store::UserStore> ServiceProvider for WorkosServiceProvider<S> {
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         validate(app)?;
+        require_session_guard::<S>(app).await?;
         if app.config().session.driver == laravel::config::session::Driver::Cookie {
             tracing::warn!(
                 "laravel-rust-workos keeps the WorkOS tokens (about 2 KB) in the session, and \
@@ -118,6 +119,30 @@ impl<S: crate::store::UserStore> ServiceProvider for WorkosServiceProvider<S> {
         }
         Ok(())
     }
+}
+
+/// Boot: fail when no session guard logs in `S::User`, before a login sends anyone to WorkOS (the
+/// callback would fail only after WorkOS used up the code).
+///
+/// The guard's provider doesn't matter, only its user type: the app's own
+/// `auth.session::<model::Users<User>>()` serves `ModelStore<User>`. Reads the framework's auth
+/// registry, which `laravel` doesn't re-export (`laravel-rust-http` is pinned exactly; FW-12).
+#[cfg(feature = "session-laravel")]
+async fn require_session_guard<S: crate::store::UserStore>(app: &Container) -> laravel::Result<()> {
+    let registry = app.resolve::<laravel_http::auth::Registry>().await?;
+    if registry.definition::<S::User>().is_ok() {
+        return Ok(());
+    }
+    let user = std::any::type_name::<S::User>();
+    let store = std::any::type_name::<S>();
+    Err(laravel::Error::msg(format!(
+        "laravel-rust-workos: no session guard logs in `{user}`, the user type of `{store}`, so \
+         WorkOS users can't be signed in. Use `with_workos::<{store}>()`, which registers the guard \
+         and our provider, instead of adding `WorkosServiceProvider` by hand. If the app has its \
+         own session guard (such as `auth.session::<model::Users<User>>()`), use \
+         `WorkosServiceProvider::<ModelStore<User>>` (feature `store-model`), so WorkOS users sign \
+         in as your `User`."
+    )))
 }
 
 /// The provider for session-sealed (v0.3). **Not implemented in 0.1:** registering it panics.

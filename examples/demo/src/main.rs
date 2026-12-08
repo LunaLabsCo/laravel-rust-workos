@@ -98,7 +98,7 @@ mod tests {
     use laravel::config::Env;
     use laravel::testing::MakesHttpRequests;
     use laravel_workos::WorkosUser;
-    use laravel_workos::testing::{FakeWorkos, MemberBuilder, TestWorkos, profile};
+    use laravel_workos::testing::{FakeWorkos, MemberBuilder, TestWorkos, profile, sign_in};
 
     fn create() -> Application {
         let mut env = Env::default();
@@ -120,14 +120,6 @@ mod tests {
         TestWorkos::install(super::builder().replace_env(env), &fake).create()
     }
 
-    /// The `state` query parameter of an AuthKit URL (base64url, so never percent-encoded).
-    fn state_of(location: &str) -> &str {
-        location
-            .split(['?', '&'])
-            .find_map(|pair| pair.strip_prefix("state="))
-            .expect("a state parameter")
-    }
-
     #[laravel::test(app = create)]
     async fn login_dashboard_logout(app: Application) {
         app.get("/").await.assert_see("hello guest");
@@ -135,17 +127,8 @@ mod tests {
         let guest = app.get("/dashboard").await;
         guest.assert_redirect_to("/workos/login");
 
-        let login = app.get("/workos/login").with_cookies_from(&guest).await;
-        let location = login.header("location").expect("a redirect to AuthKit");
-        assert!(location.starts_with("https://api.workos.com/user_management/authorize"));
-
-        let callback = app
-            .get(format!(
-                "/workos/callback?code=user_01&state={}",
-                state_of(location)
-            ))
-            .with_cookies_from(&login)
-            .await;
+        // Login → AuthKit (the fake) → callback, as WorkOS user `user_01`.
+        let callback = sign_in(&app, "user_01").from(&guest).await;
         callback.assert_authenticated();
         let back = callback.header("location").expect("a redirect back");
         assert!(back.ends_with("/dashboard"), "{back}");
