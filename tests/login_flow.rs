@@ -46,6 +46,15 @@ async fn home() -> &'static str {
     "home"
 }
 
+/// Like ludus's `route.fallback(|| abort(404))`: a fallback still counts as a matched route, so
+/// the session records what it serves as the previous URL.
+async fn not_found() -> laravel::Result<&'static str> {
+    Err(laravel::abort(404))
+}
+
+/// What Chrome DevTools requests in the background while the user is on a page.
+const DEVTOOLS: &str = "/.well-known/appspecific/com.chrome.devtools.json";
+
 fn builder(vars: &[(&str, &str)]) -> ApplicationBuilder {
     let fake = FakeWorkos::new(CLIENT)
         .user(profile("user_01", "taylor@example.com"))
@@ -58,6 +67,7 @@ fn builder(vars: &[(&str, &str)]) -> ApplicationBuilder {
                 r.get("/", home);
                 r.get("/projects", home);
                 r.get("/dashboard", dashboard).middleware(Authenticate);
+                r.fallback(not_found);
             });
         });
     TestWorkos::install(builder, &fake)
@@ -236,6 +246,43 @@ async fn reloading_the_login_page_does_not_loop_back_to_it(app: Application) {
     // The session now records `/workos/login` as the previous page.
     let callback = sign_in(&app, Some(&first), "user_01").await;
     callback.assert_redirect_to("/");
+}
+
+#[laravel::test(app = create)]
+async fn a_normal_page_is_where_the_callback_lands(app: Application) {
+    let projects = app.get("/projects").await;
+    sign_in(&app, Some(&projects), "user_01")
+        .await
+        .assert_redirect_to("/projects");
+}
+
+#[laravel::test(app = create_with_home)]
+async fn a_background_devtools_request_is_not_where_the_callback_lands(app: Application) {
+    let projects = app.get("/projects").await;
+    // Chrome DevTools asks for its JSON from the open page; the fallback 404s it, but the session
+    // records it as the previous URL.
+    let devtools = app.get(DEVTOOLS).with_cookies_from(&projects).await;
+    devtools.assert_status(404);
+    devtools.assert_session_where::<String>("_previous.url", |url| url.ends_with(DEVTOOLS));
+
+    sign_in(&app, Some(&devtools), "user_01")
+        .await
+        .assert_redirect_to("/projects");
+}
+
+#[laravel::test(app = create)]
+async fn the_intended_page_wins_over_a_later_previous_url(app: Application) {
+    // A guest on an `Authenticate` route: the session remembers `/dashboard` as intended.
+    let guest = app.get("/dashboard").await;
+    guest.assert_redirect_to("/workos/login");
+    // Then the session records another page as the previous URL.
+    let projects = app.get("/projects").with_cookies_from(&guest).await;
+
+    let callback = sign_in(&app, Some(&projects), "user_01").await;
+    let to = callback.header("location").expect("location");
+    assert!(to.ends_with("/dashboard"), "{to}");
+    // Used up, like `Redirect::intended`.
+    callback.assert_session_missing("url.intended");
 }
 
 #[laravel::test(app = create)]
