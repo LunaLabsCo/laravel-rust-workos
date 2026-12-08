@@ -684,7 +684,7 @@ Ludus's own auth code shrinks to its domain.
 | Library callers set `return_to`; app form data is never carried through a pending step | A step finishing on the crate's route would otherwise skip the app's domain step (ludus's invite claim) |
 | Forgot-password always answers "sent" | Matches Laravel Rust's broker (silent for unknown emails); **deviation** from Breeze, which reveals |
 | Sign-up reveals "email taken" | Breeze's `unique`; WorkOS can't send "you already have an account", so hiding it would just lose users. Throttled |
-| Pending state: one session key, 10-minute expiry checked on read, `pull` before login; no regenerate until the login | WorkOS states no token lifetime; the session has no per-value TTL; a mid-flow regenerate would break `fetch` clients' CSRF token, and the login regenerates anyway |
+| Pending state: one session key, 15-minute expiry (C0) checked on read, `pull` before login; no regenerate until the login | WorkOS states no token lifetime; the session has no per-value TTL; a mid-flow regenerate would break `fetch` clients' CSRF token, and the login regenerates anyway |
 | Continuations parsed from `raw_body` into our own structs, before `crate::Error` | SDK models drop the token; keeps `crate::Error` stable |
 | User-route WorkOS 4xx → field errors (§6); callback keeps 4xx → 500 | On these routes the visitor caused them |
 | `GET /login` provider/connection allow-list | Otherwise crafted links pick any provider or connection in the environment |
