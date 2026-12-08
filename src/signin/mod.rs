@@ -64,7 +64,7 @@ mod two_factor;
 
 pub use self::codes::{CodeSignIn, MagicCodeRequest, magic_code, send_magic_code, verify_email};
 pub use self::continuation::{Factor, Organization, Step};
-pub use self::error::{AuthMethods, SignInError};
+pub use self::error::{AuthMethods, FailedPasswordRule, SignInError};
 pub use self::events::{InvitationAccepted, MagicCodeCreated, PasswordResetLinkCreated};
 pub use self::invitation::{Invitation, invitation};
 pub use self::organization::{OrganizationSelection, select_organization};

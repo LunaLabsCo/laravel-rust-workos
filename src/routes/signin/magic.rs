@@ -9,11 +9,10 @@ use crate::signin::Step;
 
 /// `POST {prefix}/magic-code`'s input.
 #[laravel::input]
-#[validate(anyone)]
 pub struct SendMagicCode {
     /// Where to send the code.
     #[transform(lowercase)]
-    #[validate(required, email)]
+    #[serde(default)]
     email: String,
     /// A WorkOS invitation to accept at sign-in (with `WORKOS_SIGNIN_INVITATIONS=true`).
     invitation_token: Option<String>,
@@ -66,12 +65,14 @@ pub async fn send_magic_code(input: ValidRequest<SendMagicCode>) -> laravel::Res
 
 /// `POST {prefix}/magic-code/verify`'s input.
 #[laravel::input]
-#[validate(anyone)]
 pub struct VerifyMagicCode {
     /// The emailed code.
-    #[validate(required)]
+    #[serde(default)]
     code: String,
 }
+
+checked_input!(SendMagicCode { "email" => [Required, Email] });
+checked_input!(VerifyMagicCode { "code" => [Required] });
 
 /// `POST {prefix}/magic-code/verify` (`code`), on a `magic-code` pending sign-in: signs in with the
 /// code ([`signin::magic_code`](crate::signin::magic_code)), for the email the pending sign-in

@@ -12,12 +12,13 @@ use crate::signin::{Action, SignInError, Step};
 
 /// `POST {prefix}/email/verify`'s input.
 #[laravel::input]
-#[validate(anyone)]
 pub struct VerifyEmail {
     /// The code WorkOS emailed.
-    #[validate(required)]
+    #[serde(default)]
     code: String,
 }
+
+checked_input!(VerifyEmail { "code" => [Required] });
 
 /// `POST {prefix}/email/verify` (`code`), on a `verify-email` pending sign-in: completes the
 /// sign-in with the emailed code ([`signin::verify_email`](crate::signin::verify_email)).

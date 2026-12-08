@@ -43,6 +43,74 @@ use serde_json::json;
 use crate::config::WorkosConfig;
 use crate::signin::{AUTH_METHODS_FLASH, MAX_FAILURES, Outcome, PendingState, SignInError, Step};
 
+/// Implements `ValidatesRequest` for a sign-in route's input: anyone may submit it, and its
+/// checks are worded by the configured [`Messages`](crate::config::Messages) ([`checked`]).
+///
+/// The derive's `.message("…")` takes only literals and Laravel Rust 0.2 has no translator
+/// (FW-17), so the checks are built at runtime instead of declared on the fields. Their fields
+/// are `#[serde(default)]` strings or `Option`s, so a missing one reaches these rules rather than
+/// failing to decode with the framework's English message.
+macro_rules! checked_input {
+    ($input:ty { $($field:literal => [$($check:ident),+]),+ $(,)? }) => {
+        impl laravel::validation::ValidatesRequest for $input {
+            async fn authorize(_request: &laravel::http::Request) -> laravel::Result<bool> {
+                Ok(true)
+            }
+
+            async fn rules(
+                &self,
+                _request: &laravel::http::Request,
+                rules: laravel::validation::Rules,
+            ) -> laravel::Result<laravel::validation::Rules> {
+                use super::Check::*;
+                Ok(super::checked(rules, &[$(($field, &[$($check),+])),+]))
+            }
+        }
+    };
+}
+
+/// A check on a sign-in route's field ([`checked_input!`]).
+#[derive(Clone, Copy, Debug)]
+enum Check {
+    /// `required`, worded by [`Messages::required`](crate::config::Messages::required).
+    Required,
+    /// `email`, worded by [`Messages::email`](crate::config::Messages::email).
+    Email,
+    /// `confirmed`, worded by [`Messages::confirmed`](crate::config::Messages::confirmed).
+    Confirmed,
+}
+
+/// `rules` plus each field's `checks`, worded by the configured messages, with the fields named
+/// by [`Messages::attributes`](crate::config::Messages::attributes).
+fn checked(
+    rules: laravel::validation::Rules,
+    checks: &[(&str, &[Check])],
+) -> laravel::validation::Rules {
+    use laravel::validation::Rule;
+    let messages = super::config().signin.messages;
+    let mut rules = rules;
+    for (field, field_checks) in checks {
+        let field_rules: Vec<Rule> = field_checks
+            .iter()
+            .map(|check| match check {
+                Check::Required => Rule::required().message(messages.required.clone()),
+                Check::Email => Rule::email().message(messages.email.clone()),
+                Check::Confirmed => Rule::confirmed().message(messages.confirmed.clone()),
+            })
+            .collect();
+        rules = rules.field(*field, field_rules);
+        if let Some(label) = messages.attributes.get(*field) {
+            rules = rules.label(*field, label.clone());
+        }
+    }
+    rules
+}
+
+/// A validated `password` field: `required` ran, so it's there.
+fn password(password: Option<&laravel::hash::Password>) -> &str {
+    password.map_or("", laravel::hash::Password::as_str)
+}
+
 mod callback;
 mod magic;
 mod organization;

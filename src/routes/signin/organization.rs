@@ -4,11 +4,12 @@ use crate::signin::Step;
 
 /// The validated body of `POST {prefix}/organization`.
 #[derive(Debug, serde::Deserialize, laravel::validation::Validate)]
-#[validate(anyone)]
 struct SelectOrganization {
-    #[validate(required)]
+    #[serde(default)]
     organization_id: String,
 }
+
+checked_input!(SelectOrganization { "organization_id" => [Required] });
 
 /// `POST {prefix}/organization {organization_id}`: finishes a sign-in that WorkOS paused with
 /// `organization_selection_required` (step `organization`), for a user who belongs to several

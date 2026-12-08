@@ -59,8 +59,10 @@ pub enum SignInError {
     EmailTaken,
     /// WorkOS refused the email address. Field `email`.
     InvalidEmail,
-    /// The password fails WorkOS's policy: one message per failed rule. Field `password`.
-    WeakPassword(Vec<String>),
+    /// The password fails WorkOS's policy: one entry per failed rule, with WorkOS's stable
+    /// `code` to translate. Field `password`: each rule's
+    /// [`Messages::password_rules`] template, else WorkOS's English message.
+    WeakPassword(Vec<FailedPasswordRule>),
     /// A wrong, expired or used one-time code. Field `code`.
     InvalidCode,
     /// Too many wrong codes (`one_time_code_too_many_attempts`): start again. Field `email`.
@@ -129,7 +131,10 @@ impl fmt::Display for SignInError {
             Self::MethodDisabled => f.write_str("this sign-in method is turned off"),
             Self::EmailTaken => f.write_str("the email is taken"),
             Self::InvalidEmail => f.write_str("WorkOS refused the email address"),
-            Self::WeakPassword(rules) => write!(f, "weak password: {}", rules.join(" ")),
+            Self::WeakPassword(rules) => {
+                let messages: Vec<&str> = rules.iter().map(|rule| rule.message.as_str()).collect();
+                write!(f, "weak password: {}", messages.join(" "))
+            }
             Self::InvalidCode => f.write_str("the code is invalid or has expired"),
             Self::TooManyAttempts => f.write_str("too many wrong codes"),
             Self::PendingExpired => f.write_str("the pending sign-in expired"),
@@ -183,6 +188,26 @@ struct Entry {
     code: Option<String>,
     message: Option<String>,
     field: Option<String>,
+    minimum_length: Option<u32>,
+}
+
+/// A rule of WorkOS's password policy that a password failed, in
+/// [`SignInError::WeakPassword`].
+///
+/// `code` is WorkOS's and stable: `password_too_short` (with
+/// [`minimum_length`](Self::minimum_length)) and `password_too_weak` are the ones WorkOS answers
+/// today. Translate them with [`Messages::password_rules`], or match on `code` in the app's own
+/// handler.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct FailedPasswordRule {
+    /// WorkOS's code, such as `password_too_short`. When WorkOS lists no rule, the error's own
+    /// code (`password_strength_error`, `password_reset_error`).
+    pub code: String,
+    /// WorkOS's English message, trimmed.
+    pub message: String,
+    /// The policy's minimum length, for `password_too_short`.
+    pub minimum_length: Option<u32>,
 }
 
 impl SignInError {
@@ -231,16 +256,26 @@ impl SignInError {
                 Self::InvalidResetToken
             }
             "password_strength_error" | "password_reset_error" => {
-                let rules: Vec<String> = body
+                let rules: Vec<FailedPasswordRule> = body
                     .errors
                     .iter()
-                    // WorkOS's messages can end in a space ("… not strong enough. ").
-                    .filter_map(|e| e.message.as_deref().map(str::trim))
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned)
+                    .filter_map(|entry| {
+                        // WorkOS's messages can end in a space ("… not strong enough. ").
+                        let message = entry.message.as_deref().map(str::trim).unwrap_or_default();
+                        let code = entry.code.as_deref().unwrap_or_default();
+                        (!message.is_empty() || !code.is_empty()).then(|| FailedPasswordRule {
+                            code: code.to_owned(),
+                            message: message.to_owned(),
+                            minimum_length: entry.minimum_length,
+                        })
+                    })
                     .collect();
                 if rules.is_empty() {
-                    Self::WeakPassword(vec![api.message.clone()])
+                    Self::WeakPassword(vec![FailedPasswordRule {
+                        code: code.to_owned(),
+                        message: api.message.clone(),
+                        minimum_length: None,
+                    }])
                 } else {
                     Self::WeakPassword(rules)
                 }
@@ -298,7 +333,7 @@ impl SignInError {
             Self::WeakPassword(rules) => {
                 let mut input = InvalidInput::new();
                 for rule in rules {
-                    input.add("password", rule.clone());
+                    input.add("password", messages.password_rule(rule));
                 }
                 return Some(input);
             }
@@ -541,7 +576,7 @@ mod tests {
                 ] }),
                 422,
                 Action::Register,
-                |e| matches!(e, E::WeakPassword(rules) if rules.len() == 2),
+                |e| matches!(e, E::WeakPassword(rules) if rules.len() == 2 && rules[0].code == "password_too_short"),
                 json!({ "password": ["Password must be at least 10 characters.", "Password is too weak."] }),
             ),
             (

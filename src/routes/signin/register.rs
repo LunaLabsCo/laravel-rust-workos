@@ -12,13 +12,11 @@ const PER_IP: u32 = 5;
 
 /// `POST {prefix}/register`'s input (Fortify's fields).
 #[laravel::input]
-#[validate(anyone)]
 pub struct Register {
     #[transform(lowercase)]
-    #[validate(required, email)]
+    #[serde(default)]
     email: String,
-    #[validate(required, confirmed)]
-    password: Password,
+    password: Option<Password>,
     first_name: Option<String>,
     last_name: Option<String>,
     /// A WorkOS invitation to accept (with `WORKOS_SIGNIN_INVITATIONS=true`).
@@ -26,6 +24,11 @@ pub struct Register {
     /// The `signals_id` from Radar's browser package, passed through to WorkOS (C8).
     signals_id: Option<String>,
 }
+
+checked_input!(Register {
+    "email" => [Required, Email],
+    "password" => [Required, Confirmed],
+});
 
 /// `POST {prefix}/register` (`email`, `password`, `password_confirmation`, `first_name?`,
 /// `last_name?`, `invitation_token?`, `signals_id?`): sign-up, then sign-in ([`signin::register`]).
@@ -64,7 +67,8 @@ pub async fn sign_up(input: ValidRequest<Register>) -> laravel::Result<Response>
     let session = super::session_of(&request)?;
     let asks = super::Asks::of(&request);
     let email = input.email.trim().to_owned();
-    let mut registration = signin::register(request, &email, input.password.as_str());
+    let mut registration =
+        signin::register(request, &email, super::password(input.password.as_ref()));
     if let Some(first_name) = input.first_name {
         registration = registration.first_name(first_name);
     }
