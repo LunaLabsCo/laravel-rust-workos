@@ -84,9 +84,69 @@ impl FakeWorkos {
         self
     }
 
-    /// The password of user `workos_id`, as the last create or update set it.
+    /// The password of user `workos_id`, as the last create, update or reset set it. `None` for
+    /// a user without one, or with an imported hash ([`password_hash_of`](Self::password_hash_of)).
     pub fn password_of(&self, workos_id: &str) -> Option<String> {
-        self.state().passwords.get(workos_id).cloned()
+        match self.state().passwords.get(workos_id)? {
+            Credential::Plain(password) => Some(password.clone()),
+            Credential::Hashed(_) => None,
+        }
+    }
+
+    /// The password hash user `workos_id` was created (or updated) with, as `password_hash` and
+    /// `password_hash_type`: a migration's import. `None` once a reset or an update set a
+    /// password.
+    pub fn password_hash_of(&self, workos_id: &str) -> Option<ImportedPasswordHash> {
+        match self.state().passwords.get(workos_id)? {
+            Credential::Hashed(hash) => Some(hash.clone()),
+            Credential::Plain(_) => None,
+        }
+    }
+}
+
+/// A password hash WorkOS imported with a user (`password_hash`, `password_hash_type`), as
+/// [`FakeWorkos::password_hash_of`] returns it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ImportedPasswordHash {
+    /// The hash, such as Laravel's `$2y$12$…`.
+    pub hash: String,
+    /// WorkOS's hash type, such as `bcrypt`.
+    pub hash_type: String,
+}
+
+/// A user's password at the fake: as sent, or a hash WorkOS imported.
+#[derive(Clone, Debug)]
+pub(super) enum Credential {
+    Plain(String),
+    Hashed(ImportedPasswordHash),
+}
+
+impl Credential {
+    /// Whether `password` signs in: equal to a plain one, or matching a `bcrypt` hash (Laravel's
+    /// `$2y$` included). Other hash types never match: the fake doesn't implement them.
+    pub(super) fn matches(&self, password: &str) -> bool {
+        match self {
+            Self::Plain(known) => known == password,
+            Self::Hashed(hash) => {
+                hash.hash_type == "bcrypt" && bcrypt::verify(password, &hash.hash).unwrap_or(false)
+            }
+        }
+    }
+
+    /// The credential a create or update body sets: `password`, else `password_hash` with its
+    /// `password_hash_type`.
+    fn from_body(body: Option<&Value>) -> Option<Self> {
+        if let Some(password) = field(body, "password") {
+            return Some(Self::Plain(password.to_owned()));
+        }
+        let hash = field(body, "password_hash")?;
+        Some(Self::Hashed(ImportedPasswordHash {
+            hash: hash.to_owned(),
+            hash_type: field(body, "password_hash_type")
+                .unwrap_or_default()
+                .to_owned(),
+        }))
     }
 }
 
@@ -247,8 +307,7 @@ fn create_user(state: &mut State, body: Option<&Value>) -> (StatusCode, Value) {
             }),
         );
     }
-    let password = field(body, "password");
-    if password == Some(WEAK_PASSWORD) {
+    if field(body, "password") == Some(WEAK_PASSWORD) {
         return weak_password();
     }
     state.invites.issued += 1;
@@ -260,10 +319,8 @@ fn create_user(state: &mut State, body: Option<&Value>) -> (StatusCode, Value) {
         .unwrap_or(false);
     user.first_name = field(body, "first_name").map(str::to_owned);
     user.last_name = field(body, "last_name").map(str::to_owned);
-    if let Some(password) = password {
-        state
-            .passwords
-            .insert(user.workos_id.clone(), password.to_owned());
+    if let Some(credential) = Credential::from_body(body) {
+        state.passwords.insert(user.workos_id.clone(), credential);
     }
     let mut answer = user_json(&user);
     answer["radar_auth_attempt_id"] = format!("radar_auth_attempt_fake_{n}").into();
@@ -294,8 +351,7 @@ fn list_users(state: &State) -> (StatusCode, Value) {
 
 /// `PUT /user_management/users/{id}`: the password, names and `email_verified`.
 fn update_user(state: &mut State, id: &str, body: Option<&Value>) -> (StatusCode, Value) {
-    let password = field(body, "password").map(str::to_owned);
-    if password.as_deref() == Some(WEAK_PASSWORD) {
+    if field(body, "password") == Some(WEAK_PASSWORD) {
         return weak_password();
     }
     let Some(user) = state.users.iter_mut().find(|u| u.workos_id == id) else {
@@ -314,8 +370,8 @@ fn update_user(state: &mut State, id: &str, body: Option<&Value>) -> (StatusCode
         user.email_verified = verified;
     }
     let answer = user_json(user);
-    if let Some(password) = password {
-        state.passwords.insert(id.to_owned(), password);
+    if let Some(credential) = Credential::from_body(body) {
+        state.passwords.insert(id.to_owned(), credential);
     }
     (StatusCode::OK, answer)
 }

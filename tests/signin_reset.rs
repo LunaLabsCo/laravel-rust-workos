@@ -2,13 +2,15 @@
 //! /workos/forgot-password` always answers "sent", throttles per email and IP, and dispatches
 //! `PasswordResetLinkCreated` only with `WORKOS_EMAILS=app`; `POST /workos/reset-password` maps a
 //! bad or used token to `passwords.token`, keeps WorkOS's strength messages, and ends the user's
-//! WorkOS sessions, so a signed-in browser is logged out at its next refresh.
+//! WorkOS sessions, so a signed-in browser is logged out at its next refresh. C10:
+//! `signin::create_password_reset` from a console command, without a request or a throttle.
 #![cfg(all(feature = "testing", feature = "signin"))]
 
 use laravel::Application;
 use laravel::config::Env;
+use laravel::console::{Console, command};
 use laravel::foundation::ApplicationBuilder;
-use laravel::testing::{MakesHttpRequests, TestRequest, TestResponse};
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests, TestRequest, TestResponse};
 use laravel_workos::events::SessionInvalidated;
 use laravel_workos::session::SESSION_KEY;
 use laravel_workos::signin::{self, PasswordResetLinkCreated, SignInError};
@@ -31,6 +33,26 @@ async fn home(member: Option<Member<WorkosUser>>) -> String {
 async fn library_send(request: laravel::http::Request) -> laravel::Result<&'static str> {
     signin::send_reset_link(&request, "Taylor@Example.net ").await?;
     Ok("sent")
+}
+
+/// A console command's "set your password" email (C10): no request, so no throttle, and it says
+/// when WorkOS has no user with the email.
+#[command("test:reset-link")]
+async fn reset_link_command(console: &mut Console) -> laravel::Result<u8> {
+    let email = console.ask("Email").await?;
+    match signin::create_password_reset(&email).await? {
+        Some(reset) => {
+            console.line(format!(
+                "sent to {} ({}) {}",
+                reset.email, reset.workos_id, reset.url
+            ));
+            Ok(0)
+        }
+        None => {
+            console.line(format!("no WorkOS user for {email}"));
+            Ok(1)
+        }
+    }
 }
 
 /// The library's reset with a bad token, as the app would see it.
@@ -76,6 +98,9 @@ fn builder(vars: &[(&str, &str)]) -> ApplicationBuilder {
     let builder = Application::configure()
         .replace_env(env)
         .with_workos::<MemoryStore>()
+        .with_commands(|commands, _| {
+            commands.discover(env!("CARGO_CRATE_NAME"));
+        })
         .with_routing(|routing, _| {
             routing.web(|r| {
                 r.get("/", home);
@@ -352,6 +377,88 @@ async fn the_library_call_lowercases_and_throttles_too(app: Application) {
         .await
         .assert_status(422)
         .assert_json_path("errors.email", json!(["Please wait before retrying."]));
+}
+
+// ---------------------------------------------------------------- without a request (C10)
+
+#[laravel::test(app = create)]
+async fn a_console_command_sends_a_reset_link_without_a_throttle(app: Application) {
+    let events = laravel::event::fake();
+    for _ in 0..3 {
+        app.command("test:reset-link")
+            .expects_question("Email", "Taylor@Example.net ")
+            .await
+            .assert_successful()
+            .assert_output_contains("sent to taylor@example.net (user_01)");
+    }
+    assert_eq!(reset_requests(&fake().await), 3);
+    // WorkOS sends the email (the default), so nothing is dispatched.
+    assert!(events.dispatched::<PasswordResetLinkCreated>().is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn a_console_command_learns_the_email_is_unknown(app: Application) {
+    app.command("test:reset-link")
+        .expects_question("Email", "nobody@example.net")
+        .await
+        .assert_exit_code(1)
+        .assert_output_contains("no WorkOS user for nobody@example.net");
+}
+
+/// With `WORKOS_EMAILS=app` the event still goes out, with an absolute link from `APP_URL`.
+#[laravel::test(app = create_app_emails)]
+async fn a_console_command_dispatches_the_event_for_app_emails(app: Application) {
+    let events = laravel::event::fake();
+    app.command("test:reset-link")
+        .expects_question("Email", TAYLOR)
+        .await
+        .assert_successful();
+
+    let link = fake().await.last_password_reset(TAYLOR).unwrap();
+    let url = format!("http://localhost/senha/nova?lang=pt&token={}", link.token);
+    let dispatched = events.dispatched::<PasswordResetLinkCreated>();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].token, link.token);
+    assert_eq!(dispatched[0].url, url);
+}
+
+/// In a test body (no request) the call returns the reset, and its `Debug` hides the secrets.
+#[laravel::test(app = create)]
+async fn create_password_reset_returns_the_reset(_app: Application) {
+    let reset = signin::create_password_reset(TAYLOR)
+        .await
+        .unwrap()
+        .expect("a known email");
+    let link = fake().await.last_password_reset(TAYLOR).unwrap();
+    assert_eq!(reset.token, link.token);
+    assert_eq!(reset.workos_id, "user_01");
+    assert_eq!(
+        reset.url,
+        format!("http://localhost/reset-password?token={}", link.token)
+    );
+    let debug = format!("{reset:?}");
+    assert!(!debug.contains(&link.token), "{debug}");
+    assert!(
+        signin::create_password_reset("nobody@example.net")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// WorkOS's own limit is still `ResetThrottled`.
+#[laravel::test(app = create)]
+async fn create_password_reset_maps_workos_s_rate_limit(_app: Application) {
+    fake().await.reply_once(
+        http::Method::POST,
+        "/user_management/password_reset",
+        429,
+        json!({ "code": "rate_limit_exceeded", "message": "Slow down." }),
+    );
+    assert!(matches!(
+        signin::create_password_reset(TAYLOR).await,
+        Err(SignInError::ResetThrottled)
+    ));
 }
 
 // ---------------------------------------------------------------- reset-password

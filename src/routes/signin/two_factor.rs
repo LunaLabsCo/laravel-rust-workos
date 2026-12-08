@@ -10,12 +10,12 @@ use crate::signin::Step;
 
 /// `POST {prefix}/two-factor-challenge`'s input.
 #[laravel::input]
-#[validate(anyone)]
 pub struct TwoFactorChallenge {
     /// The 6-digit code from the authenticator app.
-    #[validate(required)]
-    code: String,
+    code: Option<String>,
 }
+
+checked_input!(TwoFactorChallenge { "code" => [Required] });
 
 /// `POST {prefix}/two-factor-challenge` (`code`), on a `two-factor` or `two-factor-enrol` pending
 /// sign-in: completes the sign-in with a TOTP code
@@ -52,6 +52,6 @@ pub async fn two_factor_challenge(
     )
     .await?;
     let asks = super::Asks::of(&request);
-    let result = crate::signin::two_factor(request, input.code).await;
+    let result = crate::signin::two_factor(request, super::given(input.code)).await;
     super::answer(asks, &session, result, super::Restart::from(&state)).await
 }

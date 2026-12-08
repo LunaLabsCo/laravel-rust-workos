@@ -9,12 +9,10 @@ use crate::signin::Step;
 
 /// `POST {prefix}/magic-code`'s input.
 #[laravel::input]
-#[validate(anyone)]
 pub struct SendMagicCode {
     /// Where to send the code.
     #[transform(lowercase)]
-    #[validate(required, email)]
-    email: String,
+    email: Option<String>,
     /// A WorkOS invitation to accept at sign-in (with `WORKOS_SIGNIN_INVITATIONS=true`).
     invitation_token: Option<String>,
     /// The `signals_id` from Radar's browser package, passed through to WorkOS (C8).
@@ -36,7 +34,7 @@ pub struct SendMagicCode {
 pub async fn send_magic_code(input: ValidRequest<SendMagicCode>) -> laravel::Result<Response> {
     let (input, request) = input.into_parts();
     let config = super::super::config();
-    let email = input.email.trim().to_owned();
+    let email = input.email.as_deref().unwrap_or_default().trim().to_owned();
 
     super::throttle(
         &format!("workos:magic:{email}"),
@@ -66,12 +64,13 @@ pub async fn send_magic_code(input: ValidRequest<SendMagicCode>) -> laravel::Res
 
 /// `POST {prefix}/magic-code/verify`'s input.
 #[laravel::input]
-#[validate(anyone)]
 pub struct VerifyMagicCode {
     /// The emailed code.
-    #[validate(required)]
-    code: String,
+    code: Option<String>,
 }
+
+checked_input!(SendMagicCode { "email" => [Required, Email] });
+checked_input!(VerifyMagicCode { "code" => [Required] });
 
 /// `POST {prefix}/magic-code/verify` (`code`), on a `magic-code` pending sign-in: signs in with the
 /// code ([`signin::magic_code`](crate::signin::magic_code)), for the email the pending sign-in
@@ -90,6 +89,6 @@ pub async fn verify_magic_code(input: ValidRequest<VerifyMagicCode>) -> laravel:
         Err(answer) => return answer,
     };
     let asks = super::Asks::of(&request);
-    let result = crate::signin::magic_code(request, input.code).await;
+    let result = crate::signin::magic_code(request, super::given(input.code)).await;
     super::answer(asks, &session, result, super::Restart::from(&state)).await
 }

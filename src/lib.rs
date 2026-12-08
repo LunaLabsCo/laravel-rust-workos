@@ -103,7 +103,7 @@ pub use crate::builder::WithWorkos;
 pub use crate::claims::Claims;
 pub use crate::client::Workos;
 pub use crate::config::WorkosConfig;
-pub use crate::error::{Error, Reason, Result};
+pub use crate::error::{ApiErrorKind, Error, Reason, Result};
 pub use crate::member::Member;
 #[cfg(feature = "session-sealed")]
 pub use crate::provider::SealedServiceProvider;

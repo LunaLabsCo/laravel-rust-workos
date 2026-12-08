@@ -31,7 +31,7 @@ pub use self::acting::{ActingAsMember, MemberBuilder, session_with_tokens};
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]
 pub use self::fake::PasswordResetLink;
-pub use self::fake::{Continue, FakeWorkos, Outcome, RecordedRequest};
+pub use self::fake::{Continue, FakeWorkos, ImportedPasswordHash, Outcome, RecordedRequest};
 pub use self::mint::TokenBuilder;
 #[cfg(feature = "signin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "signin")))]

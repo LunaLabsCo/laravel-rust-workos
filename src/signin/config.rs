@@ -22,6 +22,8 @@
 //!
 //! [`messages`](SigninConfig::messages) has no env vars: set them in `with_config`.
 
+use std::collections::BTreeMap;
+
 use crate::error::ConfigError;
 
 use super::Step;
@@ -163,7 +165,16 @@ impl Pages {
     }
 }
 
-/// The messages of the sign-in field errors. English Laravel defaults; `:seconds` is replaced.
+/// The messages of the sign-in routes' field errors: English Laravel defaults, keyed like
+/// Laravel's lang files (`auth.failed`, `validation.required`, …). `:seconds`, `:attribute` and
+/// `:min` are replaced.
+///
+/// Laravel Rust 0.2 has no translator or lang files, and its validation messages are English
+/// literals (FW-17 in `docs/UPSTREAM.md`), so this is where an app translates the sign-in routes:
+/// the crate's own errors, the input validation ([`required`](Self::required),
+/// [`email`](Self::email), [`confirmed`](Self::confirmed) and the field names in
+/// [`attributes`](Self::attributes)), and WorkOS's password rules
+/// ([`password_rules`](Self::password_rules)).
 ///
 /// ```no_run
 /// # fn app() -> laravel::Application {
@@ -171,6 +182,12 @@ impl Pages {
 ///     .with_config(|config, _| {
 ///         let messages = &mut config.section_mut::<laravel_workos::WorkosConfig>().signin.messages;
 ///         messages.failed = "Essas credenciais não correspondem aos nossos registros.".into();
+///         messages.required = "O campo :attribute é obrigatório.".into();
+///         messages.attributes.insert("password".into(), "senha".into());
+///         messages.password_rules.insert(
+///             "password_too_short".into(),
+///             "A senha precisa ter pelo menos :min caracteres.".into(),
+///         );
 ///     })
 /// #   .create()
 /// # }
@@ -216,6 +233,21 @@ pub struct Messages {
     pub invitation_invalid: String,
     /// An email other than the one the invitation was sent to.
     pub invitation_email: String,
+    /// A missing field on a sign-in route (`validation.required`).
+    pub required: String,
+    /// An `email` field that isn't an email address (`validation.email`).
+    pub email: String,
+    /// A `password_confirmation` that doesn't match (`validation.confirmed`).
+    pub confirmed: String,
+    /// The names the validation messages give fields for `:attribute`, by input name, such as
+    /// `"password" => "senha"` (`validation.attributes`). A field without one is named by its input
+    /// name, with `_` as a space (`organization id`).
+    pub attributes: BTreeMap<String, String>,
+    /// Templates for WorkOS's password rules ([`FailedPasswordRule`](crate::signin::FailedPasswordRule)), by
+    /// WorkOS's code, such as `password_too_short` or `password_too_weak`. `:min` is the
+    /// policy's minimum length. A rule without a template keeps WorkOS's English message. Empty
+    /// by default.
+    pub password_rules: BTreeMap<String, String>,
 }
 
 impl Default for Messages {
@@ -239,6 +271,11 @@ impl Default for Messages {
             reset_throttled: "Please wait before retrying.".into(),
             invitation_invalid: "This invitation is invalid or has expired.".into(),
             invitation_email: "The email must be the one the invitation was sent to.".into(),
+            required: "The :attribute field is required.".into(),
+            email: "The :attribute field must be a valid email address.".into(),
+            confirmed: "The :attribute field confirmation does not match.".into(),
+            attributes: BTreeMap::new(),
+            password_rules: BTreeMap::new(),
         }
     }
 }
@@ -247,6 +284,20 @@ impl Messages {
     /// [`throttle`](Self::throttle) for `seconds`.
     pub fn throttle(&self, seconds: u64) -> String {
         self.throttle.replace(":seconds", &seconds.to_string())
+    }
+
+    /// The message for a failed password rule: its [`password_rules`](Self::password_rules)
+    /// template (`:min` replaced), else WorkOS's message.
+    pub fn password_rule(&self, rule: &crate::signin::FailedPasswordRule) -> String {
+        match self.password_rules.get(&rule.code) {
+            Some(template) => template.replace(
+                ":min",
+                &rule
+                    .minimum_length
+                    .map_or_else(String::new, |min| min.to_string()),
+            ),
+            None => rule.message.clone(),
+        }
     }
 }
 

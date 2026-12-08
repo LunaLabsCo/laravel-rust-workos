@@ -9,12 +9,12 @@ use crate::signin::Step;
 
 /// `POST {prefix}/radar-challenge`'s input.
 #[laravel::input]
-#[validate(anyone)]
 pub struct RadarChallenge {
     /// The code WorkOS emailed.
-    #[validate(required)]
-    code: String,
+    code: Option<String>,
 }
+
+checked_input!(RadarChallenge { "code" => [Required] });
 
 /// `POST {prefix}/radar-challenge` (`code`), on a `radar` pending sign-in: completes the sign-in
 /// with the code Radar emailed ([`signin::radar_challenge`](crate::signin::radar_challenge)).
@@ -43,6 +43,6 @@ pub async fn radar_challenge(input: ValidRequest<RadarChallenge>) -> laravel::Re
     )
     .await?;
     let asks = super::Asks::of(&request);
-    let result = crate::signin::radar_challenge(request, input.code).await;
+    let result = crate::signin::radar_challenge(request, super::given(input.code)).await;
     super::answer(asks, &session, result, super::Restart::from(&state)).await
 }

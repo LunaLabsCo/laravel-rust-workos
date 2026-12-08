@@ -12,18 +12,20 @@ const LIMIT: Limit = Limit::per_minute(5);
 
 /// What `POST {prefix}/login` validates.
 #[laravel::input]
-#[validate(anyone)]
 struct Login {
     #[transform(lowercase)]
-    #[validate(required, email)]
-    email: String,
-    #[validate(required)]
-    password: Password,
+    email: Option<String>,
+    password: Option<Password>,
     /// A WorkOS invitation to accept (with `WORKOS_SIGNIN_INVITATIONS=true`; ignored otherwise).
     invitation_token: Option<String>,
     /// The `signals_id` from Radar's browser package, passed through to WorkOS (C8).
     signals_id: Option<String>,
 }
+
+checked_input!(Login {
+    "email" => [Required, Email],
+    "password" => [Required],
+});
 
 /// `POST {prefix}/login` (`signin` feature, `WORKOS_SIGNIN_PASSWORD`): password sign-in, Breeze's
 /// `LoginRequest` over WorkOS's password grant ([`signin::password`]).
@@ -48,7 +50,12 @@ struct Login {
 pub async fn password_login(request: Request) -> laravel::Result<Response> {
     let input: Login = request.validate().await?;
     // The same address the call sends WorkOS, so spaces or case don't give fresh attempts.
-    let email = input.email.trim().to_lowercase();
+    let email = input
+        .email
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
     let key = format!("workos:login:{email}|{}", request.ip());
     if let Err(too_many) = rate_limit::check(&key, LIMIT).await? {
         let seconds = seconds_until(too_many.retry_after().into());
@@ -62,7 +69,7 @@ pub async fn password_login(request: Request) -> laravel::Result<Response> {
     let intended = session
         .get::<String>(crate::routes::INTENDED_KEY)
         .and_then(|url| crate::routes::same_origin(&url, &request.origin()));
-    let mut sign_in = signin::password(request, &email, &input.password);
+    let mut sign_in = signin::password(request, &email, super::password(input.password.as_ref()));
     if let Some(token) = input
         .invitation_token
         .filter(|token| crate::routes::config().signin.invitations && !token.is_empty())

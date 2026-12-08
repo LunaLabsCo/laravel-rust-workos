@@ -14,23 +14,25 @@ use crate::signin;
 
 /// The forgot-password form.
 #[laravel::input]
-#[validate(anyone)]
 pub struct ForgotPassword {
-    #[validate(required, email)]
     #[transform(lowercase)]
-    email: String,
+    email: Option<String>,
 }
+
+checked_input!(ForgotPassword { "email" => [Required, Email] });
 
 /// The reset form. The link's `token` travels in a hidden field. An `email` field may be posted
 /// too (Fortify's form has one); WorkOS doesn't need it, and a bad token's error goes on it.
 #[laravel::input]
-#[validate(anyone)]
 pub struct ResetPassword {
-    #[validate(required)]
-    token: String,
-    #[validate(required, confirmed)]
-    password: Password,
+    token: Option<String>,
+    password: Option<Password>,
 }
+
+checked_input!(ResetPassword {
+    "token" => [Required],
+    "password" => [Required, Confirmed],
+});
 
 /// `POST {prefix}/forgot-password {email}`: asks WorkOS for a reset link
 /// ([`signin::send_reset_link`]), then answers `status = "We have emailed your password reset
@@ -42,7 +44,7 @@ pub struct ResetPassword {
 ///   `email` (`passwords.throttled`); a WorkOS outage keeps its `5xx`.
 pub async fn send_reset_link(input: ValidRequest<ForgotPassword>) -> laravel::Result<Response> {
     let messages = super::super::config().signin.messages;
-    signin::send_reset_link(input.request(), &input.email)
+    signin::send_reset_link(input.request(), input.email.as_deref().unwrap_or_default())
         .await
         .map_err(|error| error.into_laravel_with(&messages))?;
     Ok(answer(
@@ -62,9 +64,12 @@ pub async fn send_reset_link(input: ValidRequest<ForgotPassword>) -> laravel::Re
 /// - JSON gets `200 {"message": status}` (Fortify).
 pub async fn reset_password(input: ValidRequest<ResetPassword>) -> laravel::Result<Response> {
     let config = super::super::config();
-    signin::reset_password(&input.token, input.password.as_str())
-        .await
-        .map_err(|error| error.into_laravel_with(&config.signin.messages))?;
+    signin::reset_password(
+        input.token.as_deref().unwrap_or_default(),
+        super::password(input.password.as_ref()),
+    )
+    .await
+    .map_err(|error| error.into_laravel_with(&config.signin.messages))?;
     Ok(answer(
         input.request(),
         Redirect::to(config.signin.pages.login()),

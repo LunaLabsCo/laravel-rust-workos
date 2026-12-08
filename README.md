@@ -336,6 +336,7 @@ The routes are thin: each validates, throttles, checks the step and calls a func
 | `signin::select_organization(request, organization_id)` | `POST /organization` |
 | `signin::radar_challenge(request, code)` | `POST /radar-challenge` |
 | `signin::send_reset_link(&request, email)`, `signin::reset_password(token, password)` | `POST /forgot-password`, `/reset-password` |
+| `signin::create_password_reset(email)` | none: a reset link without a request (a console command, a job), unthrottled |
 | `signin::invitation(token)` | none: reads a WorkOS invitation for your invite page |
 
 `password`, `register` and `send_magic_code` also take `.invitation_token(..)`, `.signals_id(..)` (Radar) and `.return_to(url)`. They take the `Request` by value; get your validated input with `ValidRequest::into_parts`.
@@ -370,6 +371,7 @@ async fn accept_invite(valid: ValidRequest<AcceptInvite>) -> laravel::Result<Res
 - **WorkOS invitations** (`WORKOS_SIGNIN_INVITATIONS=true`): `POST /login`, `/register` and `/magic-code` take an `invitation_token`, which is checked first (pending, and for the email typed). WorkOS creates the invited user when it sends the invitation, so invitation sign-up sets that user's password; it never replaces a verified account's password (that's "email taken": sign in with the token instead). `GET /workos/login?invitation_token=` passes the token to AuthKit or the provider, and looks the invitation up for the event (six lookups a minute per IP; past that, or for a token that doesn't look up, the token still goes through, without the event). Either way, `signin::InvitationAccepted { invitation_id, organization_id, workos_id, user_id }` fires after `SignedIn` for the invited email, also when a step comes between. The membership's role reaches `Member::role()` through the token's claims.
 - **The invite page:** the dashboard's invitation URL opens it with `?invitation_token=`; `signin::invitation(token)` returns the email (to prefill) and the organization.
 - **App-vouched sign-up** (`signin::register(..).email_verified()`) is library-only: a route must never let a visitor claim an address unverified.
+- **Your own `create_user` calls** (an import from a password table, a console command) go through the SDK (`workos.client().user_management().create_user(..)`). Tell WorkOS's refusals apart with `laravel_workos::ApiErrorKind::of(&error)`: `EmailTaken` (WorkOS's `email_not_available` inside `user_creation_error`, or `email_already_in_use`), `InvalidEmail`, `WeakPassword` or `Other`. It needs no feature, and `SignInError::EmailTaken` uses the same codes. Classify the SDK's error itself: converting it into `laravel_workos::Error` keeps only the top-level `user_creation_error`.
 
 ### Password reset
 
@@ -379,6 +381,7 @@ The app owns both pages: the "forgot password" form, and the reset page your ema
 - **Reset** redirects to the login page with "Your password has been reset.", without signing in. A wrong, used or expired token is an `email` error ("This password reset token is invalid.").
 - **A reset ends every WorkOS session of the user.** A browser signed in as them is logged out at its next token refresh, so within the access token's lifetime (about five minutes), not at once.
 - **A signed-in member's "email me a reset link"** is your own handler calling `signin::send_reset_link(&request, &member.email)`, which throttles the same way.
+- **Without a request**, such as a console command that creates an account and sends its "set your password" link, call `signin::create_password_reset(email)` (PHP's `createPasswordReset`). WorkOS emails the link, or `WORKOS_EMAILS=app` dispatches `PasswordResetLinkCreated`, as for the route. It returns `Some(PasswordReset { email, workos_id, token, url })`, or `None` when WorkOS has no user with the email. It isn't throttled, so don't put it behind anything a visitor can trigger.
 
 ### Radar
 
@@ -422,7 +425,27 @@ The dashboard setting is per environment, so it changes hosted AuthKit's emails 
 | `WORKOS_SIGNIN_VERIFY_EMAIL_PAGE`, `_MAGIC_CODE_PAGE`, `_TWO_FACTOR_PAGE`, `_ORGANIZATION_PAGE`, `_RADAR_PAGE` | the login page | Each step's page |
 | `WORKOS_SIGNIN_RESET_PASSWORD_PAGE` | `/reset-password` | Your reset page, for the links in `PasswordResetLinkCreated` |
 
-The messages are English Laravel defaults (`auth.failed`, `passwords.sent`, …). Change them in `WorkosConfig.signin.messages` with `with_config`, for example in Portuguese: `config.section_mut::<WorkosConfig>().signin.messages.failed = "…".into()`.
+The messages are English Laravel defaults (`auth.failed`, `passwords.sent`, `validation.required`, …). Laravel Rust 0.2 has no lang files or translator, so the sign-in routes take every message from `WorkosConfig.signin.messages`, input validation included. Set them with `with_config`, for example in Portuguese:
+
+```rust
+Application::configure()
+    .with_config(|config, _| {
+        let messages = &mut config.section_mut::<WorkosConfig>().signin.messages;
+        messages.failed = "Essas credenciais não correspondem aos nossos registros.".into();
+        messages.required = "O campo :attribute é obrigatório.".into(); // validation.required
+        messages.email = "O campo :attribute deve ser um e-mail válido.".into(); // validation.email
+        messages.confirmed = "A confirmação de :attribute não confere.".into(); // validation.confirmed
+        messages.attributes.insert("password".into(), "senha".into()); // validation.attributes
+        // WorkOS's password rules, by WorkOS's code; `:min` is the policy's minimum length.
+        messages.password_rules.insert(
+            "password_too_short".into(),
+            "A senha precisa ter pelo menos :min caracteres.".into(),
+        );
+        messages.password_rules.insert("password_too_weak".into(), "Escolha uma senha mais forte.".into());
+    })
+```
+
+A password rule without a template keeps WorkOS's English message. In your own handler, `SignInError::WeakPassword(rules)` gives each `signin::FailedPasswordRule { code, message, minimum_length }`.
 
 ### The WorkOS dashboard
 
@@ -451,6 +474,7 @@ The `testing` feature's `FakeWorkos` serves every grant and call above, with det
 - **What the emails held:** `last_verification_code(email)`, `last_magic_code(email)`, `last_radar_code(email)`, `last_password_reset(email)` (`{token, url}`).
 - **Invitations:** `invite(email)` and `invite_to(email, org, role)` return a token and create the invited user, as WorkOS does; `invitation_accepted(token)`, `stale_invitations()`.
 - **Anything else once:** `reply_once(Method::POST, "/user_management/authenticate", 429, json!({…}))`, for a rate limit, an outage or a body the fake doesn't model.
+- **Passwords:** `create_user` keeps the `password` (`password_of(id)`), or the `password_hash` and `password_hash_type` of an import (`password_hash_of(id)`). A `bcrypt` hash, Laravel's `$2y$` included, signs in with the original password; other types are recorded but never match. A confirmed reset sets the new password, and the old one stops working.
 - **Helpers:** `sign_in_with_password(&app, email, password)` posts the real form; `PendingBuilder::new(Step::TwoFactor, email)….session()` seeds a pending sign-in for a page test (`app.get("/login").with_session(..)`).
 
 ```rust
@@ -598,7 +622,7 @@ Listen with `app.events().listen(|event: Event<SignedIn>| async move { … })`.
 
 The `testing` feature (use it in `[dev-dependencies]`) has these helpers:
 
-- `FakeWorkos`: an in-process WorkOS that serves JWKS, code and refresh grants, users, events and session revocation, and records every request.
+- `FakeWorkos`: an in-process WorkOS that serves JWKS, code and refresh grants, users, events and session revocation, and records every request: `requests()`, `count(method, path)`, `assert_called(method, path)` and `assert_not_called(method, path)`.
 - `TestWorkos::install(builder, &fake)`: makes the app use the fake. In a test body, `FakeWorkos::current().await` returns it.
 - `sign_in(&app, "user_01")`: a real sign-in through our login and callback routes against the fake (it handles the OAuth `state`). Await it for the callback's response, and pass that to `.with_cookies_from(..)`.
 - `TokenBuilder`: mints access tokens that pass the SDK's checks.

@@ -223,6 +223,113 @@ impl From<workos::Error> for Error {
     }
 }
 
+/// What a WorkOS API error from a user call is about, read from WorkOS's error body (its `code`
+/// and `errors[].code`), for an app's own SDK calls such as `create_user` in an import or a
+/// console command. The crate's sign-in calls already map these to
+/// [`SignInError`](crate::signin::SignInError) (`signin` feature).
+///
+/// Classify the SDK's error before converting it into [`Error`], which keeps only the top-level
+/// code (`user_creation_error` for both a taken and a refused email).
+///
+/// ```no_run
+/// # async fn import(workos: &laravel_workos::Workos, body: laravel_workos::workos::user_management::CreateUserParamsBody) -> Result<(), String> {
+/// use laravel_workos::ApiErrorKind;
+/// use laravel_workos::workos::user_management::CreateUserParams;
+///
+/// match workos.client().user_management().create_user(CreateUserParams::new(body)).await {
+///     Ok(user) => println!("created {}", user.id),
+///     Err(error) if ApiErrorKind::of(&error) == ApiErrorKind::EmailTaken => {
+///         // Look the existing user up instead.
+///     }
+///     Err(error) => return Err(error.to_string()),
+/// }
+/// # Ok(()) }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApiErrorKind {
+    /// The email already has a WorkOS user: `email_not_available` (in `user_creation_error`'s
+    /// `errors`, what WorkOS answers today) or `email_already_in_use`.
+    EmailTaken,
+    /// WorkOS refused the email address: `invalid_email`, or an `errors[]` entry about the email
+    /// (`invalid_request_parameters` with `email_required`, `user_creation_error` on field
+    /// `email`).
+    InvalidEmail,
+    /// The password fails WorkOS's policy: `password_strength_error`, or `password_reset_error`
+    /// about the password rather than the token. `errors[].code` names each failed rule, such as
+    /// `password_too_short` (see `SignInError::WeakPassword` with the `signin` feature).
+    WeakPassword,
+    /// Anything else: another code, a non-API error (network, decoding), or a body that isn't
+    /// WorkOS's JSON.
+    Other,
+}
+
+impl ApiErrorKind {
+    /// Classifies an error from a WorkOS SDK call.
+    pub fn of(error: &workos::Error) -> Self {
+        let workos::Error::Api(api) = error else {
+            return Self::Other;
+        };
+        let body: ErrorBody = serde_json::from_slice(&api.raw_body).unwrap_or_default();
+        let code = body
+            .code
+            .as_deref()
+            .or(body.error.as_deref())
+            .or(api.code.as_deref())
+            .unwrap_or_default();
+        let mut entry_codes = body.errors.iter().filter_map(|e| e.code.as_deref());
+        // `user_creation_error` names the reason in `errors[]`; any "already …" there is a taken
+        // email (WorkOS has spelled it more than one way).
+        let taken_entry =
+            |c: &str| is_taken(c) || (code == "user_creation_error" && c.contains("already"));
+        if is_taken(code) || entry_codes.clone().any(taken_entry) {
+            return Self::EmailTaken;
+        }
+        match code {
+            "invalid_email" => Self::InvalidEmail,
+            "invalid_request_parameters" | "user_creation_error"
+                if entry_codes.clone().any(|c| c.starts_with("email"))
+                    || body
+                        .errors
+                        .iter()
+                        .any(|e| e.field.as_deref() == Some("email")) =>
+            {
+                Self::InvalidEmail
+            }
+            "password_strength_error" | "password_reset_error"
+                if !entry_codes.any(|c| c.contains("token")) =>
+            {
+                Self::WeakPassword
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+/// WorkOS's error body, as [`ApiErrorKind::of`] reads it.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ErrorBody {
+    code: Option<String>,
+    error: Option<String>,
+    errors: Vec<ErrorEntry>,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ErrorEntry {
+    code: Option<String>,
+    field: Option<String>,
+}
+
+/// Whether a WorkOS error code says the email already has a user.
+pub(crate) fn is_taken(code: &str) -> bool {
+    matches!(
+        code,
+        "email_already_in_use" | "email_not_available" | "email_taken"
+    )
+}
+
 /// `.into_laravel()` on a `Result<T, Error>`.
 pub trait ResultExt<T> {
     /// Maps the error with [`Error::into_laravel`].
@@ -467,6 +574,87 @@ mod tests {
         assert_eq!(
             api(400, Some("invalid_grant")).code(),
             Some("invalid_grant")
+        );
+    }
+
+    fn sdk_api(status: u16, body: serde_json::Value) -> workos::Error {
+        let code = body
+            .get("code")
+            .or_else(|| body.get("error"))
+            .and_then(|c| c.as_str())
+            .map(str::to_owned);
+        workos::Error::Api(Box::new(workos::ApiError {
+            status,
+            code,
+            message: "m".to_owned(),
+            request_id: None,
+            retry_after: None,
+            headers: http::HeaderMap::new(),
+            raw_body: bytes::Bytes::from(serde_json::to_vec(&body).unwrap()),
+        }))
+    }
+
+    #[test]
+    fn api_error_kinds() {
+        use serde_json::json;
+        let kind = |status, body| ApiErrorKind::of(&sdk_api(status, body));
+        // What WorkOS answers a taken email today (C0 spike), and the documented code.
+        assert_eq!(
+            kind(
+                400,
+                json!({ "message": "Could not create user.", "code": "user_creation_error",
+                        "errors": [{ "code": "email_not_available", "message": "This email is not available." }] })
+            ),
+            ApiErrorKind::EmailTaken
+        );
+        assert_eq!(
+            kind(400, json!({ "code": "email_already_in_use" })),
+            ApiErrorKind::EmailTaken
+        );
+        assert_eq!(
+            kind(
+                400,
+                json!({ "code": "user_creation_error", "errors": [{ "code": "user_already_exists" }] })
+            ),
+            ApiErrorKind::EmailTaken
+        );
+        assert_eq!(
+            kind(
+                422,
+                json!({ "code": "invalid_request_parameters",
+                        "errors": [{ "code": "email_required", "message": "Email must be a valid email address." }] })
+            ),
+            ApiErrorKind::InvalidEmail
+        );
+        assert_eq!(
+            kind(
+                400,
+                json!({ "code": "user_creation_error", "errors": [{ "code": "invalid", "field": "email" }] })
+            ),
+            ApiErrorKind::InvalidEmail
+        );
+        assert_eq!(
+            kind(
+                400,
+                json!({ "code": "password_strength_error", "errors": [{ "code": "password_too_short" }] })
+            ),
+            ApiErrorKind::WeakPassword
+        );
+        assert_eq!(
+            kind(
+                400,
+                json!({ "code": "password_reset_error", "errors": [{ "code": "password_reset_token_expired" }] })
+            ),
+            ApiErrorKind::Other
+        );
+        assert_eq!(
+            kind(400, json!({ "code": "user_creation_error", "errors": [] })),
+            ApiErrorKind::Other
+        );
+        assert_eq!(kind(500, json!({ "message": "oops" })), ApiErrorKind::Other);
+        assert_eq!(
+            ApiErrorKind::of(&workos::Error::Builder("bad".into())),
+            ApiErrorKind::Other
         );
     }
 }
