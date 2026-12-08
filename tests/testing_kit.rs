@@ -337,11 +337,7 @@ async fn assert_not_called_passes_for_another_method_or_path() {
 )]
 async fn assert_not_called_panics_when_called() {
     let (fake, workos) = fake();
-    let _ = workos
-        .client()
-        .user_management()
-        .get_user("user_01")
-        .await;
+    let _ = workos.client().user_management().get_user("user_01").await;
     fake.assert_not_called(Method::GET, "/user_management/users/user_01");
 }
 

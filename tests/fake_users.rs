@@ -1,6 +1,7 @@
-//! C10: what `FakeWorkos` keeps of a user's password. A user created with a `password_hash` (an
-//! app's import) signs in with the original password, and a reset's new password replaces the old
-//! one at the password grant.
+//! C10: what `FakeWorkos` keeps of a user's password, and how an app's own `create_user` call
+//! reads WorkOS's refusals. A user created with a `password_hash` (an app's import) signs in with
+//! the original password, a reset's new password replaces the old one at the password grant, and
+//! `ApiErrorKind` tells a taken email from the other refusals.
 #![cfg(feature = "testing")]
 
 use laravel_workos::Workos;
@@ -100,7 +101,8 @@ async fn another_hash_type_is_recorded_but_never_matches() {
     .await;
 
     assert_eq!(
-        fake.password_hash_of(&id).map(|imported| imported.hash_type),
+        fake.password_hash_of(&id)
+            .map(|imported| imported.hash_type),
         Some("scrypt".to_owned())
     );
     assert_eq!(
@@ -232,6 +234,67 @@ mod reset {
         assert_eq!(
             sign_in(&workos, "dora@example.com", "the-old-password").await,
             Ok("user_01".to_owned())
+        );
+    }
+}
+
+/// `ApiErrorKind` on the fake's answers to `create_user`: what an import or a console command
+/// sees (C10).
+mod create_user_errors {
+    use laravel_workos::ApiErrorKind;
+    use laravel_workos::workos::user_management::{CreateUserParams, CreateUserParamsBody};
+
+    use super::*;
+
+    async fn refusal(workos: &Workos, email: &str, password: &str) -> ApiErrorKind {
+        let mut body = CreateUserParamsBody::new(email);
+        body.password = Some(Password::Plaintext {
+            password: password.to_owned(),
+        });
+        let error = workos
+            .client()
+            .user_management()
+            .create_user(CreateUserParams::new(body))
+            .await
+            .expect_err("refused");
+        ApiErrorKind::of(&error)
+    }
+
+    #[tokio::test]
+    async fn a_taken_email_is_email_taken() {
+        let fake = FakeWorkos::new(CLIENT).user(profile("user_01", "dora@example.com"));
+        let workos = fake.workos(&WorkosConfig::default()).expect("workos");
+        assert_eq!(
+            refusal(&workos, "Dora@Example.com", "a-good-password").await,
+            ApiErrorKind::EmailTaken
+        );
+    }
+
+    #[tokio::test]
+    async fn the_documented_top_level_code_is_email_taken_too() {
+        let (fake, workos) = fake();
+        fake.reply_once(
+            http::Method::POST,
+            "/user_management/users",
+            400,
+            serde_json::json!({ "code": "email_already_in_use", "message": "Taken." }),
+        );
+        assert_eq!(
+            refusal(&workos, "eva@example.com", "a-good-password").await,
+            ApiErrorKind::EmailTaken
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_email_and_a_weak_password() {
+        let (_, workos) = fake();
+        assert_eq!(
+            refusal(&workos, "not-an-email", "a-good-password").await,
+            ApiErrorKind::InvalidEmail
+        );
+        assert_eq!(
+            refusal(&workos, "eva@example.com", "weak").await,
+            ApiErrorKind::WeakPassword
         );
     }
 }

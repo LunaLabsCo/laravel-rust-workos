@@ -199,12 +199,15 @@ impl SignInError {
             .or(api.code.as_deref())
             .unwrap_or_default();
         let entry_codes = || body.errors.iter().filter_map(|e| e.code.as_deref());
+        // One list of "taken" codes for the crate's calls and the app's own (`ApiErrorKind`).
+        if crate::ApiErrorKind::of(&error) == crate::ApiErrorKind::EmailTaken {
+            return Self::EmailTaken;
+        }
         match code {
             "invalid_credentials" => Self::InvalidCredentials,
             "email_password_auth_disabled"
             | "auth_method_disabled"
             | "authentication_method_not_allowed" => Self::MethodDisabled,
-            "email_already_in_use" | "email_not_available" => Self::EmailTaken,
             "invalid_email" => Self::InvalidEmail,
             // `{"code": "invalid_request_parameters", "errors": [{"code": "email_required"}]}`
             "invalid_request_parameters"
@@ -214,7 +217,6 @@ impl SignInError {
             }
             "password_reset_token_not_found" => Self::InvalidResetToken,
             "invalid_organization_id" => Self::InvalidOrganization,
-            "user_creation_error" if entry_codes().any(is_taken) => Self::EmailTaken,
             "user_creation_error"
                 if body
                     .errors
@@ -364,13 +366,6 @@ impl From<laravel::Error> for SignInError {
     fn from(error: laravel::Error) -> Self {
         Self::Framework(error)
     }
-}
-
-fn is_taken(code: &str) -> bool {
-    matches!(
-        code,
-        "email_already_in_use" | "email_not_available" | "email_taken"
-    ) || code.contains("already")
 }
 
 #[cfg(test)]
