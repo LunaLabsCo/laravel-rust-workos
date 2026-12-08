@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use workos::SecretString;
 
 use super::continuation::{Continuation, Factor, Organization, Step};
+use super::invitation::Invitation;
 
 /// The session key that holds the pending sign-in.
 pub const PENDING_KEY: &str = "workos_pending";
@@ -72,6 +73,10 @@ pub(crate) struct PendingState {
     pub(crate) radar_auth_attempt_id: Option<String>,
     /// Re-sent on every grant that takes it.
     pub(crate) invitation_token: Option<SecretString>,
+    /// The invitation the token was checked against, for
+    /// [`InvitationAccepted`](super::InvitationAccepted) once the sign-in finishes (C4).
+    #[serde(default)]
+    pub(crate) invitation: Option<Invitation>,
     /// Where a library caller wants the user once the step completes (same-origin).
     pub(crate) return_to: Option<String>,
     /// Unix seconds.
@@ -98,6 +103,7 @@ impl PendingState {
             radar_challenge_id: continuation.radar_challenge_id,
             radar_auth_attempt_id: None,
             invitation_token: None,
+            invitation: None,
             return_to: None,
             created_at: now,
             failures: 0,
@@ -119,6 +125,7 @@ impl PendingState {
             radar_challenge_id: None,
             radar_auth_attempt_id: None,
             invitation_token: None,
+            invitation: None,
             return_to: None,
             created_at: now,
             failures: 0,

@@ -8,6 +8,7 @@ use workos::SecretString;
 use workos::resources::user_management::AuthenticateWithPasswordParams;
 
 use super::error::{Action, SignInError, classify};
+use super::invitation::{self, Invited};
 use super::outcome::{self, Outcome};
 use crate::client::Workos;
 
@@ -47,6 +48,7 @@ pub fn password(
         request,
         email: email.into(),
         password: SecretString::from(password.as_ref().to_owned()),
+        invitation_token: None,
         return_to: None,
     }
 }
@@ -57,6 +59,7 @@ pub struct PasswordSignIn {
     request: Request,
     email: String,
     password: SecretString,
+    invitation_token: Option<SecretString>,
     return_to: Option<String>,
 }
 
@@ -70,6 +73,15 @@ impl std::fmt::Debug for PasswordSignIn {
 }
 
 impl PasswordSignIn {
+    /// A WorkOS invitation to accept at this sign-in, such as an existing user's invitation to an
+    /// organization. It is checked first (pending, and for this email); the membership and its
+    /// role then reach [`Member`](crate::Member) through the token's claims, and
+    /// [`InvitationAccepted`](super::InvitationAccepted) follows `SignedIn`.
+    pub fn invitation_token(mut self, token: impl Into<String>) -> Self {
+        self.invitation_token = Some(SecretString::from(token.into()));
+        self
+    }
+
     /// Where the user lands once signed in, now or after a pending step finishes on the crate's
     /// route, instead of the intended URL. A path, or a URL on this app's origin; another origin
     /// is a server error, never a redirect.
@@ -83,6 +95,7 @@ impl PasswordSignIn {
             request,
             email,
             password,
+            invitation_token,
             return_to,
         } = self;
         let session = outcome::session_of(&request)?;
@@ -90,24 +103,38 @@ impl PasswordSignIn {
         super::pending::forget(&session);
 
         let email = email.trim().to_lowercase();
-        let mut params = AuthenticateWithPasswordParams::new(email.clone(), password);
-        params.ip_address = Some(request.ip().to_string());
-        params.user_agent = request.header("user-agent").map(str::to_owned);
         let workos = laravel::resolve::<Workos>()
             .await
             .map_err(SignInError::Framework)?;
+        let invited = match invitation_token {
+            Some(token) => Some(Invited {
+                invitation: invitation::check(&workos, token.expose(), &email).await?,
+                token,
+            }),
+            None => None,
+        };
+        let mut params = AuthenticateWithPasswordParams::new(email.clone(), password);
+        params.invitation_token = invited.as_ref().map(|i| i.token.clone());
+        params.ip_address = Some(request.ip().to_string());
+        params.user_agent = request.header("user-agent").map(str::to_owned);
         let answer = workos
             .client()
             .user_management()
             .authenticate_with_password(params)
             .await;
         match answer {
-            Ok(response) => outcome::finish(request, &session, response, return_to)
-                .await
-                .map(Outcome::SignedIn),
+            Ok(response) => outcome::finish_with(
+                request,
+                &session,
+                response,
+                return_to,
+                invited.map(|i| i.invitation),
+            )
+            .await
+            .map(Outcome::SignedIn),
             Err(error) => {
                 let continuation = classify(error, Action::SignIn)?;
-                outcome::pend(&request, &session, continuation, &email, None, return_to)
+                invitation::pend(&request, &session, continuation, &email, return_to, invited)
                     .await
                     .map(Outcome::Pending)
             }

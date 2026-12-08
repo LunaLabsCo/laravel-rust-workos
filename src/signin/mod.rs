@@ -18,6 +18,7 @@
 //! | Call | Route |
 //! | --- | --- |
 //! | [`password`] (C2) | `POST {prefix}/login` |
+//! | [`register`] (C4) | `POST {prefix}/register` |
 //! | [`verify_email`] (C3) | `POST {prefix}/email/verify` |
 //! | [`send_magic_code`], [`magic_code`] (C3) | `POST {prefix}/magic-code`, `/magic-code/verify` |
 //! | [`select_organization`] (C7) | `POST {prefix}/organization` |
@@ -27,8 +28,11 @@
 //! [`SignInError::SsoRequired`] and [`SignInError::AuthMethodsRequired`]; the routes follow them
 //! (an SSO login, or the login page with the allowed methods).
 //!
+//! [`invitation`] looks up a WorkOS invitation for the app's invite page; `register`, `password`
+//! and `send_magic_code` accept its token (C4).
+//!
 //! `DELETE {prefix}/pending` forgets a pending sign-in ("use another account"). The other routes
-//! (`/register`, Radar, …) come in the next units.
+//! (Radar, …) come in the next units.
 
 // The crate-internal halves (classify, the pending store) are for the routes of C2–C8.
 #![allow(dead_code, reason = "the sign-in routes (C2–C8) call these")]
@@ -38,23 +42,27 @@ pub(crate) mod config;
 mod continuation;
 mod error;
 mod events;
+mod invitation;
 mod organization;
 mod outcome;
 mod password;
 mod pending;
 mod props;
+mod register;
 mod reset;
 mod two_factor;
 
 pub use self::codes::{CodeSignIn, MagicCodeRequest, magic_code, send_magic_code, verify_email};
 pub use self::continuation::{Factor, Organization, Step};
 pub use self::error::{AuthMethods, SignInError};
-pub use self::events::{MagicCodeCreated, PasswordResetLinkCreated};
+pub use self::events::{InvitationAccepted, MagicCodeCreated, PasswordResetLinkCreated};
+pub use self::invitation::{Invitation, invitation};
 pub use self::organization::{OrganizationSelection, select_organization};
 pub use self::outcome::{Done, Next, Outcome};
 pub use self::password::{PasswordSignIn, password};
 pub use self::pending::{PENDING_KEY, PENDING_TTL, PendingSignIn, TotpEnrolment};
 pub use self::props::{AUTH_METHODS_FLASH, Methods, Props, props};
+pub use self::register::{Registration, register};
 pub use self::reset::{reset_password, send_reset_link};
 pub use self::two_factor::{TwoFactorSignIn, two_factor};
 
@@ -72,7 +80,7 @@ pub(crate) use self::error::{Action, classify};
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"
 )]
-pub(crate) use self::outcome::{finish, next, pend};
+pub(crate) use self::outcome::{finish, finish_with, next, pend};
 #[allow(
     unused_imports,
     reason = "used by the sign-in routes (C2+) and the tests"

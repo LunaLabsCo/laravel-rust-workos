@@ -13,6 +13,7 @@ use super::mint::TokenBuilder;
 mod mfa;
 mod orgs;
 mod signin;
+mod users;
 pub use self::orgs::Continue;
 use crate::client::Workos;
 use crate::config::WorkosConfig;
@@ -82,6 +83,11 @@ pub struct RecordedRequest {
 /// | `POST /user_management/password_reset/confirm` (`signin`) | the user, its email verified and every session ended (their refresh tokens answer `400 invalid_grant`); a token works once, else `404 password_reset_token_not_found`; the password `"weak"` is `422 password_strength_error` |
 /// | `POST /user_management/users/{id}/auth_factors`, `POST /auth/factors/{id}/challenge` | a TOTP factor (with its QR code and a challenge; see [`totp_factors`](Self::totp_factors)), a challenge |
 /// | `POST /user_management/authenticate`, mfa-totp grant | for a pending token from [`Continue::TwoFactor`] or [`Continue::TwoFactorEnrol`] and one of its user's challenges: `123456` signs in (through the user's [`organizations`](Self::organizations)); 3 wrong codes are allowed, then `one_time_code_too_many_attempts` |
+/// | `POST /user_management/users` | a new user (`email_verified` as sent) with `radar_auth_attempt_id`; `400 user_creation_error` (`email_not_available`) for a taken email, `422 invalid_request_parameters` for one without `@`, `422 password_strength_error` for the password `"weak"` |
+/// | `GET /user_management/users?email=` | the users with that email (any case) |
+/// | `PUT /user_management/users/{id}` | sets the password (`"weak"` is refused as above), names and `email_verified` |
+/// | `GET /user_management/invitations/by_token/{token}` | an invitation from [`invite`](Self::invite) or [`invite_to`](Self::invite_to) (`pending`, then `accepted`), or `404` |
+/// | a password or magic-auth grant with `invitation_token` | accepts the invitation: its membership and role (the token's `org_id` and `role` claims), and a verified email unless [`stale_invitations`](Self::stale_invitations) |
 /// | anything else | `404` |
 ///
 /// [`reply_once`](Self::reply_once) answers the next request to a path with any status and body.
@@ -119,6 +125,10 @@ struct State {
     passwords: HashMap<String, String>,
     /// TOTP factors and challenges.
     mfa: mfa::Mfa,
+    /// Invitations, and their memberships' roles.
+    invites: users::Invites,
+    /// The query string of the request being routed (`GET /user_management/users?email=`).
+    query: String,
 }
 
 impl FakeWorkos {
@@ -260,8 +270,15 @@ impl FakeWorkos {
 #[async_trait]
 impl HttpTransport for FakeWorkos {
     async fn execute(&self, req: HttpRequest) -> Result<HttpResponse, TransportError> {
-        let path =
-            url::Url::parse(&req.url).map_or_else(|_| req.url.clone(), |url| url.path().to_owned());
+        let parsed = url::Url::parse(&req.url).ok();
+        let path = parsed
+            .as_ref()
+            .map_or_else(|| req.url.clone(), |url| url.path().to_owned());
+        let query = parsed
+            .as_ref()
+            .and_then(|url| url.query())
+            .unwrap_or_default()
+            .to_owned();
         let body = req
             .body
             .as_ref()
@@ -278,6 +295,7 @@ impl HttpTransport for FakeWorkos {
                 path: path.clone(),
                 body: body.clone(),
             });
+            state.query = query;
             let refresh_grant = is_refresh_grant(&path, body.as_ref());
             state.refresh_latency.filter(|_| refresh_grant)
         };
@@ -350,6 +368,7 @@ impl State {
             }
             _ => signin::route(self, method, &segments, body)
                 .or_else(|| mfa::route(self, method, &segments, body))
+                .or_else(|| users::route(self, method, &segments, body))
                 .unwrap_or_else(|| (
                 StatusCode::NOT_FOUND,
                 json!({ "code": "not_found", "message": format!("FakeWorkos has no route for {method} {path}") }),
@@ -426,6 +445,7 @@ impl State {
 
     /// A `200` authenticate response for `token`, with a fresh `exp`.
     fn grant(&mut self, token: TokenBuilder) -> (StatusCode, Value) {
+        let token = users::with_role(self, token);
         let user = self.user_for(&token.claims().sub);
         let org = token.claims().org_id.clone();
         let impersonator = token.claims().impersonator.clone();

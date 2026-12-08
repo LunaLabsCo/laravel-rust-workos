@@ -20,6 +20,8 @@ use crate::error::{Error, ResultExt};
 ///   feature), else the organization's SSO directly, only with `WORKOS_SIGNIN_SSO=true`.
 ///
 /// WorkOS gets exactly one of them: `provider`, else `connection_id`, else `organization_id`.
+/// With `WORKOS_SIGNIN_INVITATIONS=true`, `?invitation_token=` passes through too, so AuthKit or
+/// the provider accepts the invitation at sign-in.
 pub async fn login(request: Request) -> laravel::Result<Response> {
     #[cfg(feature = "session-laravel")]
     {
@@ -64,6 +66,9 @@ pub(crate) struct Authorize {
     pub(crate) screen_hint: Option<String>,
     pub(crate) domain_hint: Option<String>,
     pub(crate) login_hint: Option<String>,
+    /// A WorkOS invitation to accept (`signin` with `WORKOS_SIGNIN_INVITATIONS`). The SDK's PKCE
+    /// helper has no such field, so it is appended to the URL.
+    pub(crate) invitation_token: Option<String>,
 }
 
 impl Authorize {
@@ -94,7 +99,12 @@ impl Authorize {
         hint: &dyn Fn(&str) -> Option<String>,
         config: &WorkosConfig,
     ) -> laravel::Result<Self> {
-        Self::allowed(hint, &config.signin).ok_or_else(|| laravel::abort(404))
+        let mut authorize =
+            Self::allowed(hint, &config.signin).ok_or_else(|| laravel::abort(404))?;
+        if config.signin.invitations {
+            authorize.invitation_token = hint("invitation_token");
+        }
+        Ok(authorize)
     }
 
     #[cfg(feature = "signin")]
@@ -204,11 +214,19 @@ fn authorization_url(
         login_hint: authorize.login_hint,
         ..AuthKitAuthorizationUrlParams::default()
     };
-    workos
+    let mut pkce = workos
         .client()
         .authkit()
         .pkce_authorization_url(params)
-        .map_err(|error| Error::from(error).into_laravel())
+        .map_err(|error| Error::from(error).into_laravel())?;
+    if let Some(token) = authorize.invitation_token {
+        let mut url = url::Url::parse(&pkce.url)
+            .map_err(|error| laravel::Error::msg(format!("the authorization URL: {error}")))?;
+        url.query_pairs_mut()
+            .append_pair("invitation_token", &token);
+        pkce.url = url.into();
+    }
+    Ok(pkce)
 }
 
 /// The session key of the page a guest tried to visit before `Authenticate` sent them to log in

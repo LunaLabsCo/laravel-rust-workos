@@ -104,6 +104,14 @@ pub enum SignInError {
     /// Another reset link for the same email within a minute, or WorkOS's own reset limit. Field
     /// `email` (`passwords.throttled`).
     ResetThrottled,
+    /// An `invitation_token` WorkOS doesn't know, or an invitation that is no longer pending
+    /// (accepted, expired, revoked). Field `email`.
+    InvalidInvitation,
+    /// The email isn't the one the invitation was sent to. Field `email`.
+    InvitationEmailMismatch,
+    /// The app's store refused the user ([`Refused`](crate::store::Refused)); the WorkOS session
+    /// was revoked. Field `email`, with the store's message.
+    Refused(String),
     /// Anything else keeps the crate's status: another `4xx` is our bug (`500`), an outage is a
     /// `502`/`503`/`504`.
     Server(Error),
@@ -133,6 +141,13 @@ impl fmt::Display for SignInError {
             }
             Self::Unsupported { code } => write!(f, "unsupported WorkOS sign-in step `{code}`"),
             Self::ResetThrottled => f.write_str("too many password reset links"),
+            Self::InvalidInvitation => {
+                f.write_str("the invitation is invalid or no longer pending")
+            }
+            Self::InvitationEmailMismatch => {
+                f.write_str("the email isn't the one the invitation was sent to")
+            }
+            Self::Refused(message) => write!(f, "the store refused the user: {message}"),
             Self::Server(error) => error.fmt(f),
             Self::Framework(error) => error.fmt(f),
         }
@@ -294,6 +309,9 @@ impl SignInError {
                 ("email", messages.other_method.clone())
             }
             Self::ResetThrottled => ("email", messages.reset_throttled.clone()),
+            Self::InvalidInvitation => ("email", messages.invitation_invalid.clone()),
+            Self::InvitationEmailMismatch => ("email", messages.invitation_email.clone()),
+            Self::Refused(message) => ("email", message.clone()),
             Self::Server(_) | Self::Framework(_) => return None,
         };
         Some(InvalidInput::new().with(field, message))
@@ -638,6 +656,22 @@ mod tests {
         // A 404 off the sign-in and reset calls is ours.
         let missing = map(404, json!({ "code": "entity_not_found" }), Action::Send);
         assert!(matches!(missing, SignInError::Server(_)));
+    }
+
+    #[test]
+    fn invitation_and_refusal_errors_are_email_field_errors() {
+        assert_eq!(
+            field_errors(&SignInError::InvalidInvitation),
+            json!({ "email": ["This invitation is invalid or has expired."] })
+        );
+        assert_eq!(
+            field_errors(&SignInError::InvitationEmailMismatch),
+            json!({ "email": ["The email must be the one the invitation was sent to."] })
+        );
+        assert_eq!(
+            field_errors(&SignInError::Refused("Convite necessário.".into())),
+            json!({ "email": ["Convite necessário."] })
+        );
     }
 
     #[test]

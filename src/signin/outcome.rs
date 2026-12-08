@@ -8,7 +8,10 @@ use workos::AuthenticateResponse;
 
 use super::continuation::{Continuation, Step};
 use super::error::SignInError;
+use super::events::InvitationAccepted;
+use super::invitation::Invitation;
 use super::pending::{self, PendingSignIn, PendingState};
+use crate::store::Refused;
 
 /// What a sign-in call ([`signin::password`](super::password), …) led to.
 ///
@@ -159,6 +162,7 @@ pub(crate) async fn pend(
         state
             .invitation_token
             .clone_from(&previous.invitation_token);
+        state.invitation.clone_from(&previous.invitation);
         state
             .radar_auth_attempt_id
             .clone_from(&previous.radar_auth_attempt_id);
@@ -204,19 +208,46 @@ pub(crate) async fn next(
 /// Signs in the user WorkOS just authenticated: forgets the pending sign-in, then runs the
 /// callback's tail ([`complete_sign_in`](crate::routes::complete::complete_sign_in)), and picks
 /// where to go: `return_to`, else the intended URL, else `WORKOS_HOME` (Breeze's
-/// `redirect()->intended(..)`).
+/// `redirect()->intended(..)`). An invitation the pending sign-in carried dispatches
+/// [`InvitationAccepted`] after `SignedIn`.
 pub(crate) async fn finish(
     request: Request,
     session: &Session,
     response: AuthenticateResponse,
     return_to: Option<String>,
 ) -> Result<Done, SignInError> {
+    let invitation = pending::load(session).and_then(|state| state.invitation);
+    finish_with(request, session, response, return_to, invitation).await
+}
+
+/// [`finish`], for a first call that checked `invitation` itself (no pending sign-in holds it).
+pub(crate) async fn finish_with(
+    request: Request,
+    session: &Session,
+    response: AuthenticateResponse,
+    return_to: Option<String>,
+    invitation: Option<Invitation>,
+) -> Result<Done, SignInError> {
     let json = request.expects_json();
     let origin = request.origin();
+    let workos_id = response.user.id.clone();
     pending::forget(session);
-    crate::routes::complete::complete_sign_in(request, session, response)
+    let user_id = crate::routes::complete::complete_sign_in(request, session, response)
+        .await
+        .map_err(|error| match error.downcast_ref::<Refused>() {
+            Some(refused) => SignInError::Refused(refused.message().to_owned()),
+            None => SignInError::Framework(error),
+        })?;
+    if let Some(invitation) = invitation {
+        laravel::event::dispatch(InvitationAccepted {
+            invitation_id: invitation.id,
+            organization_id: invitation.organization_id,
+            workos_id,
+            user_id,
+        })
         .await
         .map_err(SignInError::Framework)?;
+    }
     // Like `Redirect::intended`, the intended URL is used up only when it is the one used.
     let redirect = return_to
         .or_else(|| {

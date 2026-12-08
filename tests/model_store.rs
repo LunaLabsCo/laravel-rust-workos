@@ -336,6 +336,13 @@ async fn an_unverified_email_is_never_linked(app: Application) {
     assert_eq!(reload(&taylor).await.workos_id, None);
     assert_eq!(User::query().count().await.unwrap(), 1);
     assert!(events.dispatched::<UserRegistered>().is_empty());
+    // The WorkOS session the code exchange created is ended, not left behind.
+    assert_eq!(
+        FakeWorkos::current()
+            .await
+            .count(http::Method::POST, "/user_management/sessions/revoke"),
+        1
+    );
 }
 
 #[laravel::test(app = create)]
