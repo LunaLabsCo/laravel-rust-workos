@@ -214,10 +214,10 @@ app.get("/orgs/org_acme/projects").acting_as(&member).await.assert_ok();
 
 These are deliberate deviations from the PHP package:
 
-- **The package registers the routes.** In PHP, the starter kit's `routes/auth.php` defines them. Here the provider registers login, callback and logout under `WORKOS_PREFIX`. Use `WORKOS_ROUTES=false` to opt out, or `WORKOS_MARK_LOGIN_PAGE=false` to keep your own login page.
+- **The package registers the routes.** The PHP package ships request classes that the app wires into its own routes. Here the provider registers login, callback and logout under `WORKOS_PREFIX`. Use `WORKOS_ROUTES=false` to opt out, or `WORKOS_MARK_LOGIN_PAGE=false` to keep your own login page.
 - **The session middleware covers the whole `web` group.** PHP's `ValidateSessionWithWorkOS` is opt-in per route. Because ours runs everywhere, a session without WorkOS tokens (a guest, or a user signed in another way) passes through instead of being logged out.
 - **Roles and permissions reach policies through `Member<U>`.** PHP has no roles support. The claims come only from the access token, as in PHP. There is no organization switching and no `RequireOrganization` middleware: the organization is optional, and each policy decides.
-- **Refresh is single-flight per refresh token, within a process.** PHP refreshes per request, so two concurrent requests can make one of them fail token rotation.
+- **Refresh is single-flight per refresh token, within a process.** PHP refreshes in each request independently, and since WorkOS refresh tokens are single-use, two concurrent refreshes would likely log one request out; here they share one WorkOS call.
 - **The callback only returns to a same-origin previous URL.** It also never returns to the app root or to our own routes, which would loop. PHP redirects to `URL::previous()` unchecked.
 - **A failed refresh that expects JSON gets a `401`.** Other requests are redirected to `/`, like PHP.
 - **A guest authorizing against `Member<U>` gets `403`, not `500`.** This applies on `web` routes only, where our middleware runs.
