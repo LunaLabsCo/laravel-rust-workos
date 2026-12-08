@@ -51,3 +51,5 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
   (U7 may return 401 instead for requests that expect JSON, matching Laravel's own convention.)
 - License: **MIT**, like `laravel/workos` and laravel-rust.
 - Commit `Cargo.lock`.
+- Open: a guest reaching `authorize::<Member<U>>` on a public route gets a 500; U7's middleware should turn this into
+  401/403 (tracked from U8a's `authorizing_a_guest_against_member_is_a_server_error` test).
