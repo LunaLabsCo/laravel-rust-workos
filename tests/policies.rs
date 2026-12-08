@@ -363,3 +363,10 @@ async fn optional_member_is_none_for_guests_and_some_for_members(app: Applicatio
 async fn required_member_extractor_rejects_guests(app: Application) {
     app.get("/api/me").await.assert_status(401);
 }
+
+/// Pinned current behaviour (see `abilities.rs`): authorizing a guest against `Member<U>` is a
+/// server error, not a 403, because no guard serves `Member<U>`. Flip this if that gets fixed.
+#[laravel::test(app = create)]
+async fn authorizing_a_guest_against_member_is_a_server_error(app: Application) {
+    app.get("/ability/permission").await.assert_status(500);
+}
