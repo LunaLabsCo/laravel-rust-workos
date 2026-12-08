@@ -1,5 +1,5 @@
-//! `DbStore` against a real database: sqlite in memory by default; set
-//! `WORKOS_TEST_DATABASE_URL` for the postgres and mysql rows.
+//! `DbStore` against a real database: sqlite in memory by default. The postgres and mysql rows
+//! set `WORKOS_TEST_DATABASE_URL` or `DB_URL` (CI's name).
 
 #![cfg(feature = "store-db")]
 
@@ -13,7 +13,10 @@ use laravel_workos::store::{DbStore, DbUser, Profile, Synced, UserStore, Users};
 use serde_json::json;
 
 fn database_url() -> String {
-    std::env::var("WORKOS_TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite::memory:".to_owned())
+    ["WORKOS_TEST_DATABASE_URL", "DB_URL"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|url| !url.is_empty()))
+        .unwrap_or_else(|| "sqlite::memory:".to_owned())
 }
 
 fn configure(migrations: Migrations) -> ApplicationBuilder {

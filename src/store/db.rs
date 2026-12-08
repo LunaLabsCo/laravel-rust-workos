@@ -85,8 +85,8 @@ pub struct DbStore;
 
 impl DbStore {
     /// The migration that creates the `users` table, or adds `workos_id`, `avatar` and
-    /// `email_verified_at` to an existing one. The service provider registers it; register it
-    /// yourself (`with_migrations`) only when you build an application without the provider.
+    /// `email_verified_at` to an existing one. Register it with `with_migrations` (or
+    /// `Registrar::migrations` from a provider).
     pub fn migrations() -> Migrations {
         embedded_migrations()
     }
@@ -149,11 +149,7 @@ impl UserStore for DbStore {
     }
 
     async fn find_by_workos_id(&self, workos_id: &str) -> laravel::Result<Option<DbUser>> {
-        db::table(TABLE)
-            .select(COLUMNS)
-            .filter(col("workos_id").eq(workos_id))
-            .first()
-            .await
+        by_workos_id(workos_id).first().await
     }
 
     async fn sync(&self, profile: &Profile) -> laravel::Result<Synced<DbUser>> {
@@ -164,7 +160,12 @@ impl UserStore for DbStore {
             Ok(user) => Ok(Synced::Created(user)),
             // A concurrent first sign-in inserted the same `workos_id` first: use its row.
             Err(error) if db::is_unique_violation(&error) => {
-                match self.find_by_workos_id(&profile.workos_id).await? {
+                // Read the writer: a replica may not have the winning row yet.
+                let winner = by_workos_id(&profile.workos_id)
+                    .use_write_connection()
+                    .first()
+                    .await?;
+                match winner {
                     Some(user) => Ok(Synced::Existing(Self::update(user, profile).await?)),
                     // Another unique column (such as `email`) clashed: never match by email.
                     None => Err(error),
@@ -177,6 +178,13 @@ impl UserStore for DbStore {
     async fn apply(&self, change: &StoreChange) -> laravel::Result<()> {
         todo!("W2")
     }
+}
+
+/// `DbUser`'s columns for the user with this WorkOS ID.
+fn by_workos_id(workos_id: &str) -> db::Builder {
+    db::table(TABLE)
+        .select(COLUMNS)
+        .filter(col("workos_id").eq(workos_id))
 }
 
 /// The current time in whole seconds, as `timestamp` columns store it on every driver (so the
