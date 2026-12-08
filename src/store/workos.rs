@@ -21,7 +21,9 @@ const SEEN_TTL: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 /// - [`sync`](UserStore::sync) (the callback) writes the fresh profile to the cache, so the first
 ///   request after login makes no API call. It returns [`Synced::Created`] the first time the app
 ///   sees the WorkOS ID, tracked by a long-lived `workos:user:{id}:seen` cache marker. Flushing
-///   the cache makes every user "new" once more.
+///   the cache makes every user "new" once more. With the in-memory cache (the framework default)
+///   a restart counts as a flush and each process tracks users on its own, so apps that act on
+///   `UserRegistered` should use a shared, persistent cache store (redis or database).
 #[derive(Clone, Debug)]
 pub struct WorkosApiStore {
     workos: Workos,
