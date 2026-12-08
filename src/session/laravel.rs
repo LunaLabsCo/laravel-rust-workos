@@ -39,7 +39,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
 
-use laravel::auth::{Access, Auth, Authenticatable};
+use laravel::auth::{Auth, Authenticatable};
 use laravel::axum::http::request::Parts;
 use laravel::http::{IntoResponse, Middleware, Next, Redirect, Request, Response, StatusCode};
 use laravel::session::Session;
@@ -221,10 +221,7 @@ fn is_guest_authorizing_member<U: Authenticatable>(response: &Response) -> bool 
 
 /// The `403` "This action is unauthorized." that a guest gets from any denied ability.
 fn guest_denied() -> laravel::Error {
-    match Access::from(false).authorize() {
-        Err(error) => error,
-        Ok(()) => laravel::Error::new(StatusCode::FORBIDDEN, Error::Session(Reason::NoSession)),
-    }
+    crate::member::not_a_member()
 }
 
 /// Logs the session guard's user out from middleware.

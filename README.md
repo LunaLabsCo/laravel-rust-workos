@@ -112,7 +112,8 @@ impl WorkosModel for User {
         .await
     }
 
-    // Later sign-ins: PHP's `updateUsing`, which updates only the avatar.
+    // Optional: later sign-ins, PHP's `updateUsing`, which updates only the avatar. The default
+    // does nothing, so leave it out if your model has no avatar.
     async fn update_from_profile(&mut self, profile: &Profile) -> laravel::Result<()> {
         update!(self { avatar: profile.avatar_url.clone().unwrap_or_default() }).await
     }
@@ -137,7 +138,7 @@ impl WorkosModel for User {
 }
 ```
 
-On the callback, the user with the WorkOS ID is updated; otherwise a user from `find_existing` is linked (its `workos_id` is written, so later sign-ins find it directly); otherwise a user is created and `UserRegistered` fires. `find_existing` defaults to `None`, like PHP, which never links. A user that `find_existing` returns but that is already linked to a different WorkOS user is refused (a `500`), never relinked. Likewise, a WorkOS user with an unverified email that an existing user already has isn't linked: creating them breaks your unique `email` index, so that sign-in fails with a `500` instead of reaching the existing account.
+On the callback, the user with the WorkOS ID is updated; otherwise a user from `find_existing` is linked (its `workos_id` is written, so later sign-ins find it directly); otherwise a user is created and `UserRegistered` fires. `find_existing` defaults to `None`, like PHP, which never links. A user that `find_existing` returns but that is already linked to a different WorkOS user is refused (a `500`), never relinked. A WorkOS user whose email an existing user already has, but whom `find_existing` doesn't return (the email is unverified, or you don't link at all), isn't linked either: creating them breaks your unique `email` index, and the sign-in is refused with `laravel_workos::error::Error::UserConflict`, a `403`. No user is created and no one is signed in.
 
 **3. Our provider, next to your guard:**
 
@@ -158,7 +159,9 @@ Application::configure()
 
 The provider checks at boot that a session guard logs in the store's user type, and fails with what to change otherwise (for example `WorkosServiceProvider::<WorkosApiStore>` next to a guard for your `User`). So a misconfigured app doesn't start, instead of failing after WorkOS has used up a login code.
 
-Users who signed in with a password have no WorkOS session, so they have no `Member<User>`: `Option<Member<User>>` is `None`, a `Member<User>` extractor answers `401`, and `request.authorize::<Member<User>, ..>` denies with `403`. Authorize them against `User` instead.
+Users who signed in with a password have no WorkOS session, so they have no `Member<User>`: `Option<Member<User>>` is `None`, and a `Member<User>` extractor answers `403`, JSON or not. They are logged in, so they aren't sent to the login page; a guest still is (or gets `401` for JSON). Authorize password users against `User` instead.
+
+Take `Member<User>` as the extractor, not the framework's `Authenticated<Member<User>>` or `Auth<Member<User>>`, and call `member.authorize(..)` rather than `request.authorize::<Member<User>, ..>`. The framework's types ask for a guard that logs in `Member<User>`, and there is none. For a password user, or a guest, that fails, and the framework logs an error before our middleware turns it into the same `403` ([FW-14](https://github.com/LunaLabsCo/laravel-rust-workos/blob/main/docs/UPSTREAM.md) upstream). Our extractor checks for a member first, so it logs nothing.
 
 The `Authenticatable` derive requires the `password` and `remember_token` columns (FW-7 upstream would lift that). An app with password login already has them.
 
@@ -204,7 +207,7 @@ Like the PHP package, missing credentials are reported when they are first neede
 Handlers and policies take a `Member<U>`: your user plus the verified WorkOS claims of the session (organization, role, roles, permissions, session ID, impersonator). It derefs to `U`.
 
 ```rust
-use laravel::auth::policy;
+use laravel::auth::{Authorizable, policy};
 use laravel_workos::Member;
 
 #[policy]
@@ -216,9 +219,9 @@ impl ProjectPolicy {
     }
 }
 
-async fn edit(request: Request) -> laravel::Result<String> {
+async fn edit(member: Member<User>) -> laravel::Result<String> {
     let project = /* … */;
-    request.authorize::<Member<User>, _, _>(ProjectPolicy::update, &project).await?;
+    member.authorize(ProjectPolicy::update, &project).await?;
     Ok("ok".into())
 }
 
@@ -314,7 +317,8 @@ The `testing` feature (use it in `[dev-dependencies]`) has these helpers:
 - `TestWorkos::install(builder, &fake)`: makes the app use the fake. In a test body, `FakeWorkos::current().await` returns it.
 - `sign_in(&app, "user_01")`: a real sign-in through our login and callback routes against the fake (it handles the OAuth `state`). Await it for the callback's response, and pass that to `.with_cookies_from(..)`.
 - `TokenBuilder`: mints access tokens that pass the SDK's checks.
-- `MemberBuilder`: builds a member for `acting_as(&member)`.
+- `MemberBuilder`: builds a member for `acting_as(&member)`. Like `TokenBuilder`, `role(r)` also lists `r` in `roles`, and `roles([..])` sets an empty `role` to the first.
+- `profile(workos_id, email)`: a test `Profile` with a verified email; `.unverified()` clears `email_verified`.
 - `ActingAsMember::acting_as_member(&member)`: acts as the member *and* its user. Plain `acting_as(&member)` works on `web` routes, where our middleware copies the member's user to the session guard; `acting_as_member` also works outside the `web` group.
 - `session_with_tokens(&tokens)`: exercises the real middleware.
 
@@ -376,8 +380,10 @@ These are deliberate deviations from the PHP package:
 - **The callback only returns to a same-origin previous URL.** It also never returns to the app root or to our own routes, which would loop. PHP redirects to `URL::previous()` unchecked.
 - **A failed refresh that expects JSON gets a `401`.** Other requests are redirected to `/`, like PHP.
 - **A guest authorizing against `Member<U>` gets `403`, not `500`.** This applies on `web` routes only, where our middleware runs.
+- **A logged-in user without a WorkOS session gets `403` from the `Member<U>` extractor.** That covers a password user next to `ModelStore`. PHP's `ValidateSessionWithWorkOS` logs such a session out and redirects to `/`; ours can't, because it runs on the whole `web` group (see above). A guest gets the login redirect, or `401` for JSON.
+- **A WorkOS user whose email a local user already has gets `403` (`Error::UserConflict`) with `ModelStore`.** PHP's default `createUsing` creates the user without checking, so the database's unique-index error reaches the app instead.
 - **Error statuses for WorkOS failures:** when WorkOS answers a server-side call with a 4xx (such as a bad API key), the response is a `500`, because the browser didn't cause it. A `429` from WorkOS becomes a `503`, and an outage or a timeout becomes a `502`, `503` or `504`. A callback code that WorkOS rejects is a `400`, and a bad or missing login state is a `403`, like PHP.
-- **`ModelStore` links existing users only through a hook, and writes the link.** PHP finds by `workos_id` and otherwise creates, unless the app passes its own `findUsing`. Here `WorkosModel::find_existing` (default `None`) can return an existing user, such as one with the same verified email; the store then calls `WorkosModel::link`, which writes `workos_id`, so later sign-ins find the user by WorkOS ID instead of matching again. A user already linked to another WorkOS user is refused. Creating and updating are the app's `WorkosModel` hooks, where PHP has defaults (`createUsing` sets name, email, `email_verified_at`, `workos_id` and avatar; `updateUsing` sets the avatar): the README example does the same.
+- **`ModelStore` links existing users only through a hook, and writes the link.** PHP finds by `workos_id` and otherwise creates, unless the app passes its own `findUsing`. Here `WorkosModel::find_existing` (default `None`) can return an existing user, such as one with the same verified email; the store then calls `WorkosModel::link`, which writes `workos_id`, so later sign-ins find the user by WorkOS ID instead of matching again. A user already linked to another WorkOS user is refused. Creating is the app's `WorkosModel::create_from_profile`, where PHP has a default (`createUsing` sets name, email, `email_verified_at`, `workos_id` and avatar): the README example does the same. `update_from_profile` defaults to doing nothing, where PHP's `updateUsing` sets the avatar; the README example overrides it to match PHP.
 - **The provider fails at boot when no session guard logs in the store's user.** PHP only fails at the callback.
 - **An app's own login page wins.** When the app marks its own login page, `with_workos` doesn't mark ours, whatever `WORKOS_MARK_LOGIN_PAGE` says.
 - **`WorkosApiStore` has no PHP counterpart.** It has no table, so "first sign-in" is tracked with a cache marker (see above). `DbStore` matches PHP's columns and its create and update rules.

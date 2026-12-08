@@ -56,6 +56,22 @@ pub enum Error {
         description: Option<String>,
     },
 
+    /// Creating the local user for a first-time WorkOS user broke a unique index other than the
+    /// WorkOS ID's, such as `email`: a local user (a password user, say) already has that value,
+    /// and the store didn't link the two. A `403`: the sign-in is refused, and no account is taken
+    /// over or created.
+    ///
+    /// With `ModelStore` (`store-model`) this happens when `WorkosModel::find_existing` doesn't return the
+    /// existing user: by default (it never links), or because WorkOS hasn't verified the email.
+    #[error(
+        "WorkOS user {workos_id} can't sign in: a local user already has their email (or another \
+         unique value) and isn't linked to them"
+    )]
+    UserConflict {
+        /// The WorkOS user ID that was refused.
+        workos_id: String,
+    },
+
     /// The stored session failed verification or refresh. Under Q15 (PHP behaviour) every reason
     /// except [`Reason::SessionExpired`] logs the user out.
     #[error("the WorkOS session is not valid: {0}")]
@@ -98,7 +114,8 @@ pub enum Error {
 impl Error {
     /// The HTTP status this error renders as.
     ///
-    /// - `403` for a bad or missing login state (PHP's `abort(403)`).
+    /// - `403` for a bad or missing login state (PHP's `abort(403)`), and for a WorkOS user whose
+    ///   email a local user already has ([`Error::UserConflict`]).
     /// - `400` for what the browser got wrong: a callback `error` or a code WorkOS rejected, and
     ///   webhook signature failures.
     /// - `401` for an invalid session.
@@ -111,7 +128,9 @@ impl Error {
             Self::Config(_) | Self::OutsideApplication(_) | Self::Seal(_) | Self::Sdk(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
-            Self::StateMismatch | Self::NoPendingLogin => StatusCode::FORBIDDEN,
+            Self::StateMismatch | Self::NoPendingLogin | Self::UserConflict { .. } => {
+                StatusCode::FORBIDDEN
+            }
             Self::Callback { .. } | Self::Webhook(_) => StatusCode::BAD_REQUEST,
             Self::Session(_) => StatusCode::UNAUTHORIZED,
             Self::Api { status: 429, .. } => StatusCode::SERVICE_UNAVAILABLE,

@@ -22,9 +22,9 @@ use laravel::time::Timestamp;
 use laravel_workos::abilities::has_permission;
 use laravel_workos::events::{SessionRefreshed, UserRegistered};
 use laravel_workos::session::{SESSION_KEY, TokenSet};
-use laravel_workos::store::{MemoryStore, ModelStore, Profile, WorkosModel};
+use laravel_workos::store::{MemoryStore, ModelStore, Profile, UserStore, WorkosModel};
 use laravel_workos::testing::{
-    FakeWorkos, TestWorkos, TokenBuilder, profile, session_with_tokens, sign_in,
+    FakeWorkos, MemberBuilder, TestWorkos, TokenBuilder, profile, session_with_tokens, sign_in,
 };
 use laravel_workos::{Member, WithWorkos, WorkosServiceProvider};
 use serde_json::Value;
@@ -126,6 +126,9 @@ fn starter_app_without_credentials() -> ApplicationBuilder {
                 r.post("/login", password_login);
                 r.get("/dashboard", dashboard).middleware(Authenticate);
                 r.get("/member", member).middleware(Authenticate);
+                // The `Member<User>` extractor without `Authenticate`, so guests reach it.
+                r.get("/member-only", member);
+                r.get("/roles", roles).middleware(Authenticate);
                 r.get("/projects", projects).middleware(Authenticate);
                 r.post("/logout", logout);
             });
@@ -137,8 +140,7 @@ fn create() -> Application {
     let mut taylor = profile("user_taylor", "taylor@example.com");
     taylor.avatar_url = Some("https://example.com/taylor.jpg".to_owned());
     // Someone who added Taylor's email to their WorkOS account without verifying it.
-    let mut mallory = profile("user_mallory", "taylor@example.com");
-    mallory.email_verified = false;
+    let mallory = profile("user_mallory", "taylor@example.com").unverified();
     let fake = FakeWorkos::new(CLIENT)
         .user(profile("user_new", "new@example.com"))
         .user(taylor)
@@ -147,6 +149,35 @@ fn create() -> Application {
         providers.add(WorkosServiceProvider::<ModelStore<User>>::new());
     });
     TestWorkos::install(builder, &fake).create()
+}
+
+/// The failures `create_reporting`'s app reported (and so logged at `error`).
+static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// `create`, recording every failure the framework reports. Only one test uses it, so
+/// `REPORTED` sees no other test's failures.
+fn create_reporting() -> Application {
+    let fake = FakeWorkos::new(CLIENT);
+    let builder = starter_app()
+        .with_providers(|providers| {
+            providers.add(WorkosServiceProvider::<ModelStore<User>>::new());
+        })
+        .with_errors(|errors, _| {
+            errors.report_all(|error| {
+                REPORTED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(error.to_string());
+            });
+        });
+    TestWorkos::install(builder, &fake).create()
+}
+
+fn reported() -> Vec<String> {
+    REPORTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// The app's own password login (the credentials come in headers, to keep the fixture short).
@@ -176,6 +207,14 @@ async fn member(member: Member<User>) -> String {
         member.email,
         member.claims().sub,
         member.organization()
+    )
+}
+
+async fn roles(member: Member<User>) -> String {
+    format!(
+        "role={} roles={}",
+        member.role().unwrap_or("-"),
+        member.roles().join(",")
     )
 }
 
@@ -286,14 +325,37 @@ async fn a_password_user_is_linked_by_verified_email(app: Application) {
 async fn an_unverified_email_is_never_linked(app: Application) {
     let taylor = password_user("taylor@example.com").await;
 
+    let events = laravel::event::fake();
+
     // `find_existing` refuses the unverified email, and creating a second user with the same
-    // email breaks the unique index: the sign-in fails instead of taking the account over.
+    // email breaks the unique index: the sign-in is refused instead of taking the account over.
     let signed_in = sign_in(&app, "user_mallory").await;
 
-    signed_in.assert_server_error();
+    signed_in.assert_forbidden();
     signed_in.assert_guest();
     assert_eq!(reload(&taylor).await.workos_id, None);
     assert_eq!(User::query().count().await.unwrap(), 1);
+    assert!(events.dispatched::<UserRegistered>().is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn an_email_clash_is_a_typed_forbidden_error(_app: Application) {
+    password_user("taylor@example.com").await;
+    let mallory = profile("user_mallory", "taylor@example.com").unverified();
+
+    let error = ModelStore::<User>::new()
+        .sync(&mallory)
+        .await
+        .expect_err("the email is taken");
+
+    assert_eq!(error.status(), 403);
+    assert!(
+        matches!(
+            error.downcast_ref::<laravel_workos::error::Error>(),
+            Some(laravel_workos::error::Error::UserConflict { workos_id }) if workos_id == "user_mallory"
+        ),
+        "{error:?}"
+    );
 }
 
 #[laravel::test(app = create)]
@@ -329,20 +391,121 @@ async fn password_login_works_alongside_workos(app: Application) {
         .assert_ok()
         .assert_see("dashboard for taylor@example.com");
 
-    // A password user isn't a WorkOS member: no `Member<User>`, and a policy on it denies.
-    app.get("/member")
-        .with_cookies_from(&logged_in)
-        .await
-        .assert_unauthorized();
-    app.get("/projects")
-        .with_cookies_from(&logged_in)
-        .await
-        .assert_forbidden();
+    // A password user is logged in but isn't a WorkOS member: the `Member<User>` extractor and a
+    // policy on `Member<User>` both answer 403, JSON or not (not 401: they are authenticated).
+    for path in ["/member", "/member-only", "/projects"] {
+        app.get(path)
+            .with_cookies_from(&logged_in)
+            .await
+            .assert_forbidden();
+        app.get(path)
+            .with_cookies_from(&logged_in)
+            .header("accept", "application/json")
+            .await
+            .assert_forbidden();
+    }
 
     // A wrong password still fails.
     password_login_as(&app, "taylor@example.com", "nope")
         .await
         .assert_guest();
+}
+
+#[laravel::test(app = create)]
+async fn acting_as_a_password_user_is_not_a_member(app: Application) {
+    let taylor = password_user("taylor@example.com").await;
+
+    for path in ["/member", "/member-only", "/projects"] {
+        app.get(path).acting_as(&taylor).await.assert_forbidden();
+        app.get(path)
+            .acting_as(&taylor)
+            .header("accept", "application/json")
+            .await
+            .assert_forbidden();
+    }
+}
+
+#[laravel::test(app = create_reporting)]
+async fn the_member_extractor_refuses_a_password_user_without_an_error(app: Application) {
+    let taylor = password_user("taylor@example.com").await;
+    let logged_in = password_login_as(&app, "taylor@example.com", "secret").await;
+
+    for path in ["/member", "/member-only"] {
+        app.get(path)
+            .with_cookies_from(&logged_in)
+            .await
+            .assert_forbidden();
+        app.get(path).acting_as(&taylor).await.assert_forbidden();
+    }
+    app.get("/member-only").await.assert_unauthorized();
+    assert_eq!(
+        reported(),
+        Vec::<String>::new(),
+        "nothing reported or logged"
+    );
+
+    // `request.authorize::<Member<User>, ..>` asks the framework for `Auth<Member<User>>`, which
+    // fails and is logged before our middleware turns it into a 403 (FW-14 upstream).
+    app.get("/projects")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_forbidden();
+    let reported = reported();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(
+        reported[0].contains("no session guard logs in"),
+        "{reported:?}"
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_is_unauthenticated_for_the_member_extractor(app: Application) {
+    // This app marks no login page, so a guest gets 401 rather than a redirect.
+    app.get("/member-only").await.assert_unauthorized();
+    app.get("/member-only")
+        .header("accept", "application/json")
+        .await
+        .assert_unauthorized();
+}
+
+#[laravel::test(app = create)]
+async fn a_tokens_role_reaches_roles(app: Application) {
+    let signed_in = sign_in(&app, "user_new").await;
+    let fake = FakeWorkos::current().await;
+
+    // Only `role`: the builder lists it in `roles` too, through the real middleware.
+    let tokens = fake.issue(TokenBuilder::new("user_new").org("org_01").role("admin"));
+    with_tokens(app.get("/roles"), &signed_in, &tokens)
+        .await
+        .assert_ok()
+        .assert_see("role=admin roles=admin");
+
+    // Only `roles`: `role` becomes the first.
+    let tokens = fake.issue(
+        TokenBuilder::new("user_new")
+            .org("org_01")
+            .roles(["billing", "support"]),
+    );
+    with_tokens(app.get("/roles"), &signed_in, &tokens)
+        .await
+        .assert_ok()
+        .assert_see("role=billing roles=billing,support");
+
+    // `MemberBuilder` keeps them consistent the same way.
+    let user = User::first_where(User::workos_id.eq("user_new"))
+        .await
+        .unwrap()
+        .expect("signed in");
+    let member = MemberBuilder::new(user)
+        .workos_id("user_new")
+        .org("org_01")
+        .role("admin")
+        .build();
+    app.get("/roles")
+        .acting_as(&member)
+        .await
+        .assert_ok()
+        .assert_see("role=admin roles=admin");
 }
 
 #[laravel::test(app = create)]

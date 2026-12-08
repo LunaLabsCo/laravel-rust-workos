@@ -9,6 +9,7 @@ use laravel::model::Model;
 #[cfg(feature = "webhooks")]
 use super::StoreChange;
 use super::{Profile, Synced, UserStore};
+use crate::error::Error;
 
 /// The app's own user model, for [`ModelStore<M>`]: how a WorkOS user becomes a row of it.
 ///
@@ -40,7 +41,8 @@ use super::{Profile, Synced, UserStore};
 ///         .await
 ///     }
 ///
-///     // PHP's `updateUsing`: only the avatar follows WorkOS.
+///     // Optional (the default does nothing): PHP's `updateUsing`, where only the avatar
+///     // follows WorkOS.
 ///     async fn update_from_profile(&mut self, profile: &Profile) -> laravel::Result<()> {
 ///         update!(self { avatar: profile.avatar_url.clone().unwrap_or_default() }).await
 ///     }
@@ -79,11 +81,17 @@ pub trait WorkosModel: Model + Authenticatable<Id = <Self as Model>::Key> {
     fn create_from_profile(profile: &Profile)
     -> impl Future<Output = laravel::Result<Self>> + Send;
 
-    /// Updates the row on a later sign-in (PHP's `updateUsing`, which updates only `avatar`).
+    /// Updates the row on a later sign-in (PHP's `updateUsing`).
+    ///
+    /// The default does nothing, for a model without an `avatar` column. PHP's default updates
+    /// only `avatar`; override this to do the same.
     fn update_from_profile(
         &mut self,
         profile: &Profile,
-    ) -> impl Future<Output = laravel::Result<()>> + Send;
+    ) -> impl Future<Output = laravel::Result<()>> + Send {
+        let _ = profile;
+        async { Ok(()) }
+    }
 
     /// Finds an existing user to link to a WorkOS user that no row has yet, such as a password
     /// user with the same email. `None` (the default, like PHP) creates a new user instead.
@@ -91,6 +99,10 @@ pub trait WorkosModel: Model + Authenticatable<Id = <Self as Model>::Key> {
     /// **Match only on something WorkOS verified:** check `profile.email_verified` before matching
     /// by email, or anyone who can add an unverified email to a WorkOS account takes over the
     /// local user.
+    ///
+    /// When this returns `None` and creating the user breaks another unique index (a password
+    /// user already has the email), the sign-in is refused with
+    /// [`Error::UserConflict`](crate::error::Error::UserConflict), a `403`.
     fn find_existing(
         profile: &Profile,
     ) -> impl Future<Output = laravel::Result<Option<Self>>> + Send {
@@ -127,7 +139,9 @@ pub trait WorkosModel: Model + Authenticatable<Id = <Self as Model>::Key> {
 /// On the callback, like PHP: the user with the WorkOS ID is updated
 /// ([`WorkosModel::update_from_profile`]); else a user that
 /// [`WorkosModel::find_existing`] returns is linked ([`WorkosModel::link`]); else one is created
-/// ([`WorkosModel::create_from_profile`]).
+/// ([`WorkosModel::create_from_profile`]). When creating breaks another unique index, such as a
+/// password user's `email` that `find_existing` didn't link, the sign-in is refused with
+/// [`Error::UserConflict`](crate::error::Error::UserConflict) (`403`).
 pub struct ModelStore<M>(PhantomData<fn() -> M>);
 
 impl<M> ModelStore<M> {
@@ -213,8 +227,13 @@ impl<M: WorkosModel> UserStore for ModelStore<M> {
                     .await?;
                 match winner {
                     Some(user) => Ok(Synced::Existing(Self::update(user, profile).await?)),
-                    // Another unique column (such as `email`) clashed: never match by email here.
-                    None => Err(error),
+                    // Another unique column (such as `email`) clashed: a local user has this
+                    // email but `find_existing` didn't link it (unverified, or no linking).
+                    // Never match by email here; refuse the sign-in.
+                    None => Err(Error::UserConflict {
+                        workos_id: profile.workos_id.clone(),
+                    }
+                    .into_laravel()),
                 }
             }
             Err(error) => Err(error),

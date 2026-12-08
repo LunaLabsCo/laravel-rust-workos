@@ -103,3 +103,23 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
   `DbStore` (`i64`) and `ModelStore` (the app's key) are unaffected, as is PHP (integer local users).
 - **`jsonwebtoken` stays `=10.3.0`:** `workos =3.7.0` pins `jsonwebtoken = "=10.3.0"` exactly, and Cargo can't hold
   two semver-compatible 10.x copies, so 10.4.0 needs a workos release.
+
+## Ludus store-model integration fixes (2026-12-08)
+- **A logged-in user without a WorkOS session gets `403` from the `Member<U>` extractor**, JSON or not; a guest still
+  gets `unauthenticated()` (login redirect, or `401`). Laravel's convention: `401` means not authenticated, and a
+  password user is; a `401` would also send a logged-in browser to the login page. PHP has no equivalent (its
+  `ValidateSessionWithWorkOS` logs a token-less session out and redirects to `/`, which our whole-`web`-group middleware
+  can't do). The extractor checks a `RequestUser<U>` preset, then the session guard's user, and calls `Auth::<U>::of`
+  only when the request has a session and a guard logs in `U`, so it never logs the framework's error.
+- **The framework's `ERROR` log stays for `Authenticated<Member<U>>`, `Auth<Member<U>>` and
+  `request.authorize::<Member<U>, ..>`**: `Auth::<Member<U>>::of` fails before any crate code runs, and there is no guest
+  preset. The README and the demo use the `Member<U>` extractor and `member.authorize(..)`; FW-14 tracks the upstream fix.
+- **An email clash on create is `Error::UserConflict` (`403`)**, for any `ModelStore` user whom `find_existing` doesn't
+  return (unverified email, or no linking), not only unverified ones. PHP's default `createUsing` doesn't check, so the
+  database error reaches the app there. The "already linked to another WorkOS user" refusal stays a `500` (the app's
+  `find_existing` returned a user it shouldn't have).
+- **`WorkosModel::update_from_profile` defaults to a no-op**; PHP's default updates the avatar, and the README example
+  overrides it to match.
+- **Testing:** `Profile::unverified()` (only with `testing`).
+- **Builders' roles:** fixed by dadb990 and on `main`; ludus's path dependency includes it. A test through the real
+  middleware (`a_tokens_role_reaches_roles`) now covers `TokenBuilder` and `MemberBuilder`.
