@@ -15,6 +15,19 @@
 //! # }
 //! ```
 //!
+//! That is for a new app. An app that already has a session guard (such as one from the official
+//! starter kit) keeps it, and adds only our provider over its own model with
+//! [`ModelStore`](store::ModelStore) (`store-model`):
+//!
+//! ```ignore
+//! laravel::Application::configure()
+//!     .with_auth(|auth, _| { auth.session::<laravel::model::Users<User>>(); }) // the app's own
+//!     .with_providers(|providers| {
+//!         providers.add(laravel_workos::WorkosServiceProvider::<laravel_workos::store::ModelStore<User>>::new());
+//!     })
+//! # ;
+//! ```
+//!
 //! Policies take a [`Member<U>`]: the app's user plus the verified WorkOS claims.
 //!
 //! # Features
@@ -25,14 +38,14 @@
 //! | `store-workos` | `WorkosApiStore`: users from the WorkOS API, cached | yes |
 //! | `store-memory` | `MemoryStore` | no |
 //! | `store-db` | `DbStore` + migration; needs a driver feature | no |
+//! | `store-model` | `ModelStore<M>` over the app's own model; needs a driver feature | no |
 //! | `sqlite` / `postgres` / `mysql` | the matching `laravel-rust/database-*` driver | no |
 //! | `testing` | token minting, a fake WorkOS, acting helpers | no |
 //! | `session-sealed` | tokens in a sealed cookie, `with_workos_sealed()` (**v0.3, not implemented**) | no |
-//! | `store-model` | `ModelStore<M>` over the app's model (**v0.2, not implemented**) | no |
 //! | `webhooks` | the webhook route, store sync, typed events, the poller (**v0.2, not implemented**) | no |
 //!
-//! The last three compile, so their API can be reviewed on docs.rs, but their functions panic
-//! with `todo!()` in 0.1. Don't enable them in an app yet.
+//! The last two compile, so their API can be reviewed on docs.rs, but their functions panic
+//! with `todo!()`. Don't enable them in an app yet.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]

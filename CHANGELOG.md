@@ -4,6 +4,34 @@ All notable changes to this crate are documented here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- **`ModelStore<M>` (`store-model`): WorkOS login in an app that already has login.** The app keeps its own session guard (`auth.session::<model::Users<User>>()`, as the official starter kit registers it) and adds only `WorkosServiceProvider::<ModelStore<User>>`. WorkOS users sign in as the app's `User`, and password login keeps working.
+  - `WorkosModel`: the store finds users by the `workos_id` column (`WORKOS_ID_COLUMN`) and by key. The app writes `create_from_profile` (PHP's `createUsing`) and `update_from_profile` (PHP's `updateUsing`) with its own `create!`/`update!`.
+  - Linking: `find_existing` (default `None`, like PHP) can return an existing user, such as one with the same verified email; `link` then writes its `workos_id`. A user already linked to another WorkOS user is refused.
+  - A concurrent first sign-in reuses the winner's row, like `DbStore`.
+- **`testing::sign_in(&app, workos_id)`:** a real sign-in through our login and callback routes against `FakeWorkos`, handling the OAuth `state`. `.from(&response)` starts from an earlier response, and `.header(..)` adds a header to both requests. Apps no longer need a `url` dev-dependency for it.
+- **`FakeWorkos::current()`:** the fake that `TestWorkos::install` put in the app, for test bodies (no `thread_local` needed).
+- **`laravel_workos::auth::mark_login_page`** is public, for apps that add only the provider and want our login route as their login page.
+- **`WorkosApiStore::lazy(ttl)`.**
+
+### Changed
+
+- **The provider fails at boot when no session guard logs in its store's user type**, with what to change, instead of failing at the callback after WorkOS used up the code.
+- **`with_workos` and `laravel_workos::auth` panic with the fix when the app already has a session guard** (keep yours, add only the provider, with `ModelStore<User>`). The panic points at the app's `with_workos` or `auth` line (`#[track_caller]`).
+- **An app's own login page wins.** When the app marks its own login page before `with_workos` (as `#[auth::page(login)]` does), we don't mark ours, so a starter app no longer fails to boot over two login pages.
+- **`WorkosApiStore` resolves the WorkOS client only when it calls the API.** Guests on `Authenticate` routes, and an app's test suite without `WORKOS_*`, no longer fail with a missing credential. `WorkosApiStore::workos()` now returns `Option<&Workos>`.
+- **`TokenBuilder::role` / `MemberBuilder::role` also list the role in `roles`, and `roles(..)` sets an empty `role` to the first one**, so `role()`, `roles()` and `has_role()` agree.
+- `store-model` is no longer marked as not implemented. `ModelStore::apply` (webhook sync) still panics, like every store's, until `webhooks` lands.
+
+### Fixed
+
+- `tests/db_store.rs`'s `another_store_does_not_get_the_users_migration` used sqlite whatever `DB_URL` said, which failed the Postgres and MySQL CI rows.
+
+### Documented
+
+- The two setups (new app vs. app with login), the boot check, password users and `Member<U>`, `WORKOS_MARK_LOGIN_PAGE`'s scope, `acting_as_member`, and that `SESSION_DRIVER=database` with `WorkosApiStore`/`MemoryStore` needs a string `sessions.user_id` on PostgreSQL and MySQL (with the migration).
+
 ## [0.1.0] - unreleased
 
 The first release: WorkOS AuthKit login for Laravel Rust 0.2 with sessions in the Laravel session, roles and permissions in policies, three user stores, and a testing kit. Built on `laravel-rust =0.2.0` and `workos =3.7.0`. MSRV 1.99.

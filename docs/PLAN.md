@@ -298,7 +298,7 @@ pub struct WorkosUser { pub id: String /* WorkOS user id */, pub email: String, 
 | `MemoryStore` (store-memory) | `WorkosUser` | `String` | map read | Seedable, for tests, previews and agent sandboxes. |
 | `WorkosApiStore` (store-workos) | `WorkosUser` | `String` | `cache::remember("workos:user:{id}", ttl)`; API only on a miss | Must never call the API on every request: `find` runs on each request (`http/src/auth/guard.rs:650-688`). |
 | `DbStore` (store-db) | `DbUser { id: i64, workos_id, name, email, avatar, email_verified_at }` | `i64` | one `db::query!` | Same schema as the PHP package (`workos_id`, `avatar`). Ships a migration. The table name is the literal `users`; a configurable name needs `AssertSqlSafe`. |
-| `ModelStore<M>` (store-model, v0.2) | app's `M: WorkosModel` | `M::Id` | `model::Users<M>` path | `M` needs nullable `password`/`remember_token` columns (L15). `trait WorkosModel { fn workos_id(&self) -> &str; fn from_profile(p: &Profile) -> Self; fn fill(&mut self, p: &Profile); }` |
+| `ModelStore<M>` (store-model, built) | app's `M: WorkosModel` | `M::Key` | `__query::<M>()` by key / `workos_id` | `M` needs `password`/`remember_token` fields (L15). As built: `WorkosModel { workos_id() -> Option<&str>; async create_from_profile(p) -> M; async update_from_profile(&mut self, p); async find_existing(p) -> Option<M> (default None); async link(&mut self, p) }`; existing apps keep their own `model::Users<M>` guard and add only the provider. |
 
 ### 1.5 Request flows
 
@@ -371,7 +371,7 @@ pub struct WorkosUser { pub id: String /* WorkOS user id */, pub email: String, 
 | One login-page mark (L7, pages) | **No static `#[auth::page]` in the crate.** `auth()` calls `__page(Login, routes::login, ..)` only when `routes.enabled && routes.mark_login_page`. Apps with their own login page set `WORKOS_MARK_LOGIN_PAGE=false`, which avoids the startup conflict and the "marked page without a route" refusal. | FW-3 |
 | `EncryptCookies::except` is replace-only (L11) | Only sealed mode (v0.3) has a cookie to exclude. The provider does `middleware().replace(EncryptCookies::except(["wos-session", "wos-pending"]))`. Apps that set their own except-list use `laravel_workos::sealed::encrypt_cookies_except([...])`, which appends ours. Alternatively, sealed-only apps keep their pages outside `web`. ⟲ Q16 | FW-4 |
 | HTTP client panics outside an app context | `LaravelTransport::execute` checks `laravel::context::Context::current()` first. If there is none, it returns `TransportError::other(OutsideApplication)`, and docs point to `laravel::task::spawn`. Tests use `testing::FakeWorkos`, which needs no context. | FW-9 (optional) |
-| One session guard per app (L9) | The guard's user type is the store's user. Apps with existing password users use `store-model` with their own `User` (dummy columns per L15). | n/a |
+| One session guard per app (L9) | The guard's user type is the store's user. Apps with existing password users keep their own guard and add only `WorkosServiceProvider::<ModelStore<User>>` (W5); the provider fails at boot when no guard logs in the store's user, and `with_workos` panics with that setup when the app already has a guard. | FW-12 (introspection) |
 | No auth events (L14) | `events.rs` defines `SignedIn`, `SignedOut`, `SessionRefreshed`, `SessionInvalidated` and `UserRegistered`. | FW-6 |
 | Cookie-driver session size | In session-laravel, a boot-time `tracing::warn!` fires when `SESSION_DRIVER=cookie`. The tokens alone are about 1.5–2.5 KB. The docs recommend the file, database or redis driver. | n/a |
 | `ErasedRequestUser` overwritten by `Member<U>` | Our `RequestUser::insert` replaces the erased entry (used by `Throttle` per-user keys and `current_password`), and the id stays the same, so the effect is low. An integration test pins this behaviour. | FW-2 |
@@ -568,7 +568,7 @@ Everything after M0 codes against the U1 stubs, so the parallel units can't inve
 
 ### Milestone v0.2: "keep users in sync" (~14 h)
 
-**Status: not started.** The public API is stubbed behind `webhooks` and `store-model` (it panics in 0.1). `routes::account` is a private stub.
+**Status: W5 done (unreleased, see `docs/DECISIONS.md` "W5 store-model"); W1–W4, W6, W7 not started.** The webhook API is stubbed behind `webhooks` (it panics), including `ModelStore::apply`. `routes::account` is a private stub.
 
 | Unit | Scope | Depends | Acceptance | Effort |
 | --- | --- | --- | --- | --- |
@@ -576,7 +576,7 @@ Everything after M0 codes against the U1 stubs, so the parallel units can't inve
 | **W2 sync + dedupe** 🌿 | `Sync::apply`, `UserStore::apply` for memory/workos/db, `cache::lock` on event id + done mark (3 days), `updated_at` guard, delete tombstone, `sync.delete` config ⟲ Q10 | W1 stub | Replay → one store write; late `user.updated` after a newer one → ignored; `user.created` for a never-seen user → no insert (default) | 3 h |
 | **W3 typed events** 🌿 | `UserCreated/Updated/Deleted`, `OrganizationMembership*`, `Session*`, `Organization*`, plus the generic `WorkosEvent`; dispatched with `dispatch_background` after the store write ⟲ Q9, Q11 | W1 stub | `event::fake()` sees the typed event for synced kinds and `WorkosEvent` for the rest; a failing listener doesn't change the 200 | 2 h |
 | **W4 Events API poller** | Schedule task `workos_sync_events` (opt-in), cursor in cache, `workos:sync-events` command ⟲ Q8 | W2 | Pages through `/events` from the cursor; shared `apply`; the dedupe makes a webhook+poller double delivery write once | 2 h |
-| **W5 store-model** 🌿 | `ModelStore<M>`, `WorkosModel`, docs for the dummy `password`/`remember_token` columns (L15) | v0.1 | Row (d) passes | 2.5 h |
+| **W5 store-model** 🌿 ✅ | `ModelStore<M>`, `WorkosModel` (async create/update hooks, `find_existing` + `link`), the provider-only setup through the app's own guard, the boot guard check, docs for the `password`/`remember_token` columns (L15) | v0.1 | Row (d) passes (`tests/model_store.rs`), also on Postgres | 2.5 h |
 | **W6 account passthroughs** 🌿 | Password-reset send, email change send/confirm, delete account (revoke session first), PHP parity | v0.1 | One integration test each against `FakeWorkos` | 2 h |
 | **W7 docs + release** | Webhook setup (tunnels for local dev), a dedupe note for multi-server (needs a shared cache) | W1–W6 | Dry-run OK | 1 h |
 

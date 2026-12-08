@@ -46,7 +46,18 @@ fn validate(app: &Container) -> laravel::Result<()> {
 }
 
 /// The provider for session-laravel with store `S`. Added by
-/// `with_workos::<S>()`.
+/// `with_workos::<S>()`, or by the app itself when it keeps its own session guard:
+///
+/// ```ignore
+/// Application::configure()
+///     .with_auth(|auth, _| { auth.session::<model::Users<User>>(); }) // the app's own guard
+///     .with_providers(|providers| {
+///         providers.add(WorkosServiceProvider::<ModelStore<User>>::new());
+///     })
+/// ```
+///
+/// Added alone, it doesn't mark our login route as the login page (only the auth registration
+/// can); add `.with_auth(laravel_workos::auth::mark_login_page)` for that.
 ///
 /// Registers:
 ///
@@ -61,7 +72,9 @@ fn validate(app: &Container) -> laravel::Result<()> {
 /// - [`WorkosSession<S>`](crate::session::laravel::WorkosSession) at the end of the `web` group,
 ///   after `StartSession`.
 ///
-/// Boot validates the config and warns when `SESSION_DRIVER=cookie` (the tokens are about 2 KB).
+/// Boot validates the config, fails when no session guard logs in `S::User` (so a misconfigured
+/// app doesn't start, rather than failing after WorkOS used up a login code), and warns when
+/// `SESSION_DRIVER=cookie` (the tokens are about 2 KB).
 ///
 /// W* add the webhook route and commands (`webhooks`).
 #[cfg(feature = "session-laravel")]

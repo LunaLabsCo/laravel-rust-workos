@@ -265,7 +265,7 @@ fn app_with_another_store() -> Application {
     use laravel_workos::WithWorkos;
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_env("DATABASE_URL", "sqlite::memory:")
+        .with_env("DATABASE_URL", database_url())
         .with_workos::<laravel_workos::store::MemoryStore>()
         .refresh_database()
         .create()

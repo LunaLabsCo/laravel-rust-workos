@@ -6,7 +6,7 @@
 //! | `MemoryStore` (`store-memory`) | [`WorkosUser`] | `String` | map read |
 //! | `WorkosApiStore` (`store-workos`, default) | [`WorkosUser`] | `String` | laravel cache; WorkOS API on a miss |
 //! | `DbStore` (`store-db`) | `DbUser` | `i64` | one query on `users` |
-//! | `ModelStore<M>` (`store-model`, v0.2) | the app's `M` | `M::Id` | the model's query |
+//! | `ModelStore<M>` (`store-model`) | the app's `M` | `M::Key` | the model's query |
 
 use std::future::Future;
 use std::sync::Arc;

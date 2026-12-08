@@ -32,7 +32,7 @@ session-sealed = []
 store-memory = []
 store-workos = []
 store-db = ["laravel-rust/database"]
-# Not implemented in 0.1 (v0.2): compiles, but `ModelStore` panics.
+# The app's own model, through the app's own session guard.
 store-model = ["laravel-rust/database"]
 
 # Database driver passthroughs. `store-db` / `store-model` need one of these (or the

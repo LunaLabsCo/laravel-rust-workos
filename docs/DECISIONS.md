@@ -66,3 +66,40 @@ Where the PHP package has no equivalent behaviour, use the plan's recommendation
   don't use `DbStore`.
 - `DbStore::sync` follows PHP: new users get name/email/workos_id/avatar/email_verified_at; later logins update
   only `avatar`. Switch `db.rs`'s `full_name` to U4's `Profile::name`.
+
+## W5 store-model + ludus live test (2026-12-08)
+- **Existing apps keep their own guard.** Laravel Rust 0.2 allows one session guard; a starter-kit app's guard logs
+  in its `User`. PHP signs the app's `User` in through the app's guard, so `ModelStore<User>` does the same: the app
+  adds only `WorkosServiceProvider::<ModelStore<User>>`; our callback, middleware and logout work through whatever
+  guard logs in `S::User` (the guard's provider doesn't matter). `with_workos::<ModelStore<M>>()` stays for new apps.
+- **`WorkosModel` shape:** the crate does the lookups (by `workos_id` via `WORKOS_ID_COLUMN`, and by key) with the
+  framework's hidden `laravel::model::__query` (exact pin; FW-13). Creating and updating are app hooks
+  (`create_from_profile`, `update_from_profile(&mut self)`) written with the app's `create!`/`update!`, instead of the
+  plan's sync `from_profile(&Profile) -> Self` + `fill`: a starter `User` has relation slots, timestamps and a
+  required `password`, so an unsaved struct can't be built generically, and `create!` checks required columns at
+  compile time. PHP's defaults (create: name/email/email_verified_at/workos_id/avatar; update: avatar only) live in
+  the README example.
+- **Linking (addition to PHP):** `find_existing(profile) -> Option<M>` (default `None`, like PHP, which only links
+  through a custom `findUsing`) plus `link(&mut self, profile)`, which must write `workos_id`, so a linked user is
+  found by WorkOS ID next time (re-matching by email on every login would be a takeover path if emails change). A
+  user already linked to a *different* WorkOS user is refused. A linked user is `Synced::Existing`: no
+  `UserRegistered`. The docs require matching only on `profile.email_verified`.
+- **Boot check:** the provider fails at boot when the framework's auth registry has no guard for `S::User`
+  (`laravel_http::auth::Registry::definition`, FW-12), rather than at `/workos/login`.
+- **Second-guard panic:** `with_workos`/`auth` read `AuthConfig`'s `Debug` output to detect an existing guard and
+  panic with the existing-app setup; `with_workos` captures `Location::caller()` so the message names the app's line.
+- **Login page (ludus finding 1):** the provider-only setup never marks a login page. `mark_login_page` skips ours
+  when the app already marked one (`#[auth::page(login)]` is discovered before any `with_auth`), so the app's page
+  wins; read from `AuthConfig`'s `Debug` output (FW-12).
+- **No credentials needed off the WorkOS paths (ludus finding 2):** `WorkosApiStore` resolves `Workos` at its first API
+  call (`Authenticate` builds the guard's provider, and so the store, even for guests).
+- **Builders' roles (ludus finding 5):** WorkOS documents only the singular `role` claim (the selected membership's
+  role, only with an organization); `roles` is undocumented. The builders keep the two consistent: `role(r)` also
+  lists `r` in `roles`, `roles([..])` sets an empty `role` to the first. `Member::has_role` already checks both.
+- **`SESSION_DRIVER=database` (ludus finding 7):** string user IDs (`WorkosApiStore`, `MemoryStore`) don't fit the
+  framework's `BIGINT` `sessions.user_id` on PostgreSQL/MySQL. Fix by documentation and a migration (the framework's
+  documented way for UUID keys), plus `tests/database_sessions.rs` (fails on the real-database rows with the
+  framework's table). No boot-time schema check: booting would have to query the database before migrations run.
+  `DbStore` (`i64`) and `ModelStore` (the app's key) are unaffected, as is PHP (integer local users).
+- **`jsonwebtoken` stays `=10.3.0`:** `workos =3.7.0` pins `jsonwebtoken = "=10.3.0"` exactly, and Cargo can't hold
+  two semver-compatible 10.x copies, so 10.4.0 needs a workos release.
