@@ -237,3 +237,45 @@ async fn the_migration_extends_an_existing_users_table() {
         .unwrap_err();
     assert!(db::is_unique_violation(&error), "{error:?}");
 }
+
+/// `with_workos::<DbStore>()` registers `DbStore`'s migration through `UserStore::migrations`.
+fn app_via_provider() -> Application {
+    use laravel_workos::WithWorkos;
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", database_url())
+        .with_workos::<DbStore>()
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = app_via_provider)]
+async fn with_workos_registers_the_users_migration() {
+    let synced = DbStore
+        .sync(&profile("user_01", "taylor@example.com", None))
+        .await
+        .unwrap();
+    assert!(synced.was_created());
+    assert_eq!(db::table("users").count().await.unwrap(), 1);
+}
+
+/// An app that compiles `store-db` (feature unification) but uses another store.
+#[cfg(feature = "store-memory")]
+fn app_with_another_store() -> Application {
+    use laravel_workos::WithWorkos;
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", "sqlite::memory:")
+        .with_workos::<laravel_workos::store::MemoryStore>()
+        .refresh_database()
+        .create()
+}
+
+#[cfg(feature = "store-memory")]
+#[laravel::test(app = app_with_another_store)]
+async fn another_store_does_not_get_the_users_migration() {
+    assert!(
+        db::table("users").count().await.is_err(),
+        "no `users` table: only the app's store is migrated"
+    );
+}

@@ -161,6 +161,15 @@ pub trait UserStore: Send + Sync + Sized + 'static {
         profile: &Profile,
     ) -> impl Future<Output = laravel::Result<Synced<Self::User>>> + Send;
 
+    /// Migrations the store needs, which our provider registers for the app's store only (so an
+    /// app that compiles `store-db` but uses another store isn't migrated). `DbStore` returns its
+    /// `users` migration.
+    #[cfg(any(feature = "store-db", feature = "store-model"))]
+    #[cfg_attr(docsrs, doc(cfg(any(feature = "store-db", feature = "store-model"))))]
+    fn migrations() -> Option<laravel::db::Migrations> {
+        None
+    }
+
     /// Webhook path (v0.2): apply one verified change. Must ignore an update older than the
     /// stored one (Q10). Stores that keep nothing locally can keep the default no-op.
     fn apply(&self, change: &StoreChange) -> impl Future<Output = laravel::Result<()>> + Send {

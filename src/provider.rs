@@ -4,12 +4,28 @@ use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
+use crate::client::Workos;
 use crate::config::WorkosConfig;
 use crate::error::Error;
+use crate::verify::Verifier;
 
 /// Sets the `workos` config section from env (the app can override it in `with_config`).
 fn set_config(config: &mut Config, env: &Env) {
     config.set(WorkosConfig::from_env(env));
+}
+
+/// The [`Workos`] and [`Verifier`] singletons, built lazily: `Workos` from the final config (a
+/// missing credential fails at first use, like PHP), the verifier over whichever `Workos` the
+/// container holds when it is first resolved.
+fn register_workos(app: &mut Registrar) {
+    app.singleton(|container: Container| async move {
+        Workos::from_config(container.config().section::<WorkosConfig>())
+            .map_err(Error::into_laravel)
+    });
+    app.singleton(|container: Container| async move {
+        let workos = container.resolve::<Workos>().await?;
+        Ok(Verifier::new(Workos::clone(&workos)))
+    });
 }
 
 /// Boot: fail on malformed config values (missing credentials are reported at first use).
@@ -23,11 +39,22 @@ fn validate(app: &Container) -> laravel::Result<()> {
 /// The provider for session-laravel with store `S`. Added by
 /// `with_workos::<S>()`.
 ///
-/// Registers: the [`Workos`](crate::client::Workos), [`Verifier`](crate::verify::Verifier),
-/// [`Refresher`](crate::refresh::Refresher), `S` and [`Users<S>`](crate::store::Users) singletons;
-/// our routes; [`WorkosSession<S>`](crate::session::laravel::WorkosSession) at the end of the `web`
-/// group; the webhook route and commands (`webhooks`); `DbStore`'s migration (`store-db`). Boot
-/// validates the config and warns when `SESSION_DRIVER=cookie` (the tokens are about 2 KB).
+/// Registers:
+///
+/// - the [`Workos`](crate::client::Workos), [`Verifier`](crate::verify::Verifier), `S` and
+///   [`Users<S>`](crate::store::Users) singletons. Each builds lazily and resolves `Workos` from
+///   the container when first needed, so a later binding (the app's own, or
+///   `testing::TestWorkos::install`) is the one they use. `Users<S>` wraps the one `S` singleton.
+/// - the login hook for `S` that our callback and logout use;
+/// - `S`'s migrations ([`UserStore::migrations`](crate::store::UserStore), such as `DbStore`'s
+///   `users` table), and only `S`'s;
+/// - our routes ([`routes::register`](crate::routes::register)).
+///
+/// Boot validates the config and warns when `SESSION_DRIVER=cookie` (the tokens are about 2 KB).
+///
+/// U7 adds the [`Refresher`](crate::refresh::Refresher) singleton and
+/// [`WorkosSession<S>`](crate::session::laravel::WorkosSession) at the end of the `web` group; W*
+/// add the webhook route and commands (`webhooks`).
 #[cfg(feature = "session-laravel")]
 #[cfg_attr(docsrs, doc(cfg(feature = "session-laravel")))]
 pub struct WorkosServiceProvider<S>(std::marker::PhantomData<fn() -> S>);
@@ -54,11 +81,30 @@ impl<S: crate::store::UserStore> ServiceProvider for WorkosServiceProvider<S> {
     }
 
     fn register(&self, app: &mut Registrar) {
-        todo!("U6: singletons, routes, WorkosSession<S> in web, erased login hook for S")
+        register_workos(app);
+        app.singleton(|container: Container| async move { S::build(&container).await });
+        app.singleton(|container: Container| async move {
+            Ok(crate::store::Users::new(container.resolve::<S>().await?))
+        });
+        app.instance(crate::session::laravel::SessionLogin::new::<S>());
+        #[cfg(any(feature = "store-db", feature = "store-model"))]
+        if let Some(migrations) = S::migrations() {
+            app.migrations().add(migrations);
+        }
+        let config = app.config().section::<WorkosConfig>().clone();
+        crate::routes::register(app.routing(), &config);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        validate(app)
+        validate(app)?;
+        if app.config().session.driver == laravel::config::session::Driver::Cookie {
+            tracing::warn!(
+                "laravel-rust-workos keeps the WorkOS tokens (about 2 KB) in the session, and \
+                 SESSION_DRIVER=cookie stores the whole session in one cookie, close to the \
+                 browser's 4 KB limit: use the file, database or redis session driver"
+            );
+        }
+        Ok(())
     }
 }
 

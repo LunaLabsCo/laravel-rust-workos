@@ -85,15 +85,15 @@ pub struct DbStore;
 
 impl DbStore {
     /// The migration that creates the `users` table, or adds `workos_id`, `avatar` and
-    /// `email_verified_at` to an existing one. Register it with `with_migrations` (or
-    /// `Registrar::migrations` from a provider).
+    /// `email_verified_at` to an existing one. `with_workos::<DbStore>()` registers it (through
+    /// [`UserStore::migrations`]); call this only to register it by hand.
     pub fn migrations() -> Migrations {
         embedded_migrations()
     }
 
     async fn insert(profile: &Profile) -> laravel::Result<DbUser> {
         let now = now();
-        let name = full_name(profile);
+        let name = profile.name().unwrap_or_default();
         let avatar = profile.avatar_url.clone().unwrap_or_default();
         let id = db::table(TABLE)
             .insert_get_id(
@@ -140,6 +140,10 @@ impl UserStore for DbStore {
 
     async fn build(container: &Container) -> laravel::Result<Self> {
         Ok(Self)
+    }
+
+    fn migrations() -> Option<Migrations> {
+        Some(embedded_migrations())
     }
 
     async fn find(&self, id: &i64) -> laravel::Result<Option<DbUser>> {
@@ -192,15 +196,4 @@ fn by_workos_id(workos_id: &str) -> db::Builder {
 fn now() -> Timestamp {
     let now = laravel::now().timestamp();
     Timestamp::from_second(now.as_second()).unwrap_or(now)
-}
-
-/// `first last`, like PHP's `createUsing`, without the stray space when one is missing (`''` when
-/// both are). Same as `Profile::name`, which U4 implements.
-fn full_name(profile: &Profile) -> String {
-    [profile.first_name.as_deref(), profile.last_name.as_deref()]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }

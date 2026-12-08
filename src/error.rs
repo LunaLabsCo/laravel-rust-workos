@@ -40,11 +40,14 @@ pub enum Error {
     #[error("the login state does not match; start the login again")]
     StateMismatch,
 
-    /// The callback arrived without a pending login (no stored state or PKCE verifier).
+    /// The callback arrived without a pending login (no stored state or PKCE verifier). A `403`,
+    /// like PHP's state check.
     #[error("there is no login in progress; start the login again")]
     NoPendingLogin,
 
-    /// The callback carried an `error` from WorkOS instead of a `code`.
+    /// The callback carried an `error` from WorkOS instead of a `code`, or WorkOS rejected the
+    /// code (`invalid_grant`: expired, already used, or a PKCE mismatch). See
+    /// [`Error::from_code_exchange`].
     #[error("WorkOS returned an error to the callback: {error}{}", description.as_deref().map(|d| format!(" ({d})")).unwrap_or_default())]
     Callback {
         /// The OAuth `error` query parameter.
@@ -95,26 +98,26 @@ pub enum Error {
 impl Error {
     /// The HTTP status this error renders as.
     ///
-    /// - `403` for a state mismatch (PHP's `abort(403)`), and for webhook signature failures `400`.
+    /// - `403` for a bad or missing login state (PHP's `abort(403)`).
+    /// - `400` for what the browser got wrong: a callback `error` or a code WorkOS rejected, and
+    ///   webhook signature failures.
     /// - `401` for an invalid session.
-    /// - `502`/`503`/`504` when WorkOS fails or can't be reached; `429` passes through.
+    /// - `500` when WorkOS answers a server-side call with a 4xx (a bad API key, a request we
+    ///   built wrong): the browser didn't cause it, so it isn't the browser's `4xx`.
+    /// - `502`/`503`/`504` when WorkOS fails, rate-limits us (`429` → `503`), or can't be reached.
     /// - `500` for config and programming errors.
     pub fn status(&self) -> StatusCode {
         match self {
             Self::Config(_) | Self::OutsideApplication(_) | Self::Seal(_) | Self::Sdk(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
-            Self::StateMismatch => StatusCode::FORBIDDEN,
-            Self::NoPendingLogin | Self::Callback { .. } | Self::Webhook(_) => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::StateMismatch | Self::NoPendingLogin => StatusCode::FORBIDDEN,
+            Self::Callback { .. } | Self::Webhook(_) => StatusCode::BAD_REQUEST,
             Self::Session(_) => StatusCode::UNAUTHORIZED,
-            Self::Api { status: 429, .. } => StatusCode::TOO_MANY_REQUESTS,
-            Self::Api { status, .. } if *status >= 500 => StatusCode::BAD_GATEWAY,
-            // A 4xx from WorkOS is a bad request we made (or a bad code from the browser).
+            Self::Api { status: 429, .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::Api {
                 status: 400..=499, ..
-            } => StatusCode::BAD_REQUEST,
+            } => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Api { .. } | Self::Decode(_) => StatusCode::BAD_GATEWAY,
             Self::Network(error) => match error.kind {
                 workos::transport::TransportErrorKind::Timeout => StatusCode::GATEWAY_TIMEOUT,
@@ -134,6 +137,24 @@ impl Error {
         match self {
             Self::Api { code, .. } => code.as_deref(),
             _ => None,
+        }
+    }
+
+    /// Maps an error from the callback's code exchange. WorkOS's `400` (an expired, reused or
+    /// wrong code, or a PKCE mismatch) is the browser's fault, so it becomes [`Error::Callback`]
+    /// (`400`); everything else (a bad API key, an outage) keeps its server-side status.
+    pub fn from_code_exchange(error: impl Into<Self>) -> Self {
+        match error.into() {
+            Self::Api {
+                status: 400,
+                code,
+                message,
+                ..
+            } => Self::Callback {
+                error: code.unwrap_or_else(|| "invalid_grant".to_owned()),
+                description: Some(message),
+            },
+            other => other,
         }
     }
 
@@ -339,16 +360,27 @@ mod tests {
     #[test]
     fn statuses() {
         assert_eq!(Error::StateMismatch.status(), 403);
-        assert_eq!(Error::NoPendingLogin.status(), 400);
+        assert_eq!(Error::NoPendingLogin.status(), 403);
+        assert_eq!(
+            Error::Callback {
+                error: "access_denied".into(),
+                description: None
+            }
+            .status(),
+            400
+        );
         assert_eq!(Error::Session(Reason::InvalidJwt).status(), 401);
         assert_eq!(
             Error::Config(ConfigError::Missing("WORKOS_API_KEY")).status(),
             500
         );
         assert_eq!(Error::OutsideApplication(OutsideApplication).status(), 500);
-        assert_eq!(api(429, None).status(), 429);
+        assert_eq!(api(429, None).status(), 503);
         assert_eq!(api(500, None).status(), 502);
-        assert_eq!(api(422, None).status(), 400);
+        // A 4xx on a server-side call (bad API key, bad request) is our fault, not the browser's.
+        for status in [400, 401, 403, 404, 422] {
+            assert_eq!(api(status, None).status(), 500, "WorkOS {status}");
+        }
         assert_eq!(
             Error::Network(TransportError::timeout(OutsideApplication)).status(),
             504
@@ -358,6 +390,15 @@ mod tests {
             503
         );
         assert_eq!(Error::Webhook("bad".into()).status(), 400);
+    }
+
+    #[test]
+    fn a_rejected_code_is_the_browsers_fault_but_a_bad_api_key_is_not() {
+        let bad_code = Error::from_code_exchange(api(400, Some("invalid_grant")));
+        assert!(matches!(&bad_code, Error::Callback { error, .. } if error == "invalid_grant"));
+        assert_eq!(bad_code.status(), 400);
+        assert_eq!(Error::from_code_exchange(api(401, None)).status(), 500);
+        assert_eq!(Error::from_code_exchange(api(503, None)).status(), 502);
     }
 
     #[test]

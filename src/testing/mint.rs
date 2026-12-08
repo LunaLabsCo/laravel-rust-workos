@@ -29,6 +29,7 @@ pub(crate) fn now() -> i64 {
 pub struct TokenBuilder {
     claims: Claims,
     extra: serde_json::Map<String, serde_json::Value>,
+    kid: String,
 }
 
 impl TokenBuilder {
@@ -37,6 +38,7 @@ impl TokenBuilder {
         Self {
             claims: Claims::new(sub, "session_test", now() + DEFAULT_TTL),
             extra: Map::new(),
+            kid: super::keys::KID.to_owned(),
         }
     }
 
@@ -95,6 +97,13 @@ impl TokenBuilder {
         self
     }
 
+    /// Sets the header's `kid` (default [`keys::KID`](super::keys::KID)). Any other value names a
+    /// key the JWKS doesn't have, so the SDK rejects the token.
+    pub fn kid(mut self, kid: impl Into<String>) -> Self {
+        self.kid = kid.into();
+        self
+    }
+
     /// Adds or overrides any claim, such as `sub_type` to test rejection.
     pub fn claim(mut self, key: impl Into<String>, value: impl Into<serde_json::Value>) -> Self {
         self.extra.insert(key.into(), value.into());
@@ -113,7 +122,7 @@ impl TokenBuilder {
     /// `org_id` and `role` as plain strings, so a `null` would fail verification).
     pub fn build(self) -> String {
         let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some(super::keys::KID.to_owned());
+        header.kid = Some(self.kid.clone());
         jsonwebtoken::encode(&header, &self.payload(), super::keys::encoding_key())
             .expect("signing with the test key succeeds")
     }
